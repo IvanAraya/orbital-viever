@@ -1,0 +1,322 @@
+import { OrbitPlanner } from '../capture/orbit';
+import { RotationTracker, requestOrientationPermission, watchOrientation } from '../capture/orientation';
+import { navigate, type View } from '../router';
+import { canvasToBlob, makeThumb } from '../share/sheet';
+import { newId, saveSpin } from '../storage/db';
+import { dialog, formatDate, h, icon, toast } from '../ui/dom';
+
+const MAX_FRAME = 1080;
+type Mode = 'orbit' | 'turntable';
+const SVG = 'http://www.w3.org/2000/svg';
+
+export const captureView: View = async ({ root, signal }) => {
+  let mode: Mode = (localStorage.getItem('spin360.mode') as Mode) || 'orbit';
+  let frameCount = Number(localStorage.getItem('spin360.frames')) || 36;
+  let intervalMs = Number(localStorage.getItem('spin360.interval')) || 600;
+  let running = false;
+  let stream: MediaStream | null = null;
+  let stopSensors: (() => void) | null = null;
+  let timer = 0;
+  let wakeLock: WakeLockSentinel | null = null;
+  let frames: Promise<Blob>[] = [];
+  let ghostUrl = '';
+
+  // ---------- Interfaz ----------
+  const video = h('video', { playsInline: true, muted: true, autoplay: true, class: 'stage-video' });
+  const ghost = h('img', { class: 'ghost', alt: '', hidden: true });
+  const ring = document.createElementNS(SVG, 'svg');
+  ring.setAttribute('viewBox', '-50 -50 100 100');
+  ring.classList.add('ring');
+  const hint = h('div', { class: 'stage-hint', role: 'status', 'aria-live': 'polite' });
+  const counter = h('div', { class: 'stage-counter' });
+  const stage = h('div', { class: 'stage' }, video, ghost, h('div', { class: 'reticle' }), ring, counter, hint);
+
+  const modeBtns = (['orbit', 'turntable'] as Mode[]).map((m) =>
+    h('button', {
+      class: 'seg-btn',
+      onClick: () => { mode = m; localStorage.setItem('spin360.mode', m); syncControls(); },
+    }, m === 'orbit' ? 'Rodear objeto' : 'Plataforma giratoria'),
+  );
+  const framesSel = h('select', {
+    'aria-label': 'Fotos por vuelta',
+    onChange: () => { frameCount = Number(framesSel.value); localStorage.setItem('spin360.frames', framesSel.value); drawRing(0); },
+  }, ...[24, 36, 48, 72].map((n) => h('option', { value: n, selected: n === frameCount }, `${n} fotos`)));
+  const intervalSel = h('select', {
+    'aria-label': 'Intervalo entre fotos',
+    onChange: () => { intervalMs = Number(intervalSel.value); localStorage.setItem('spin360.interval', intervalSel.value); },
+  }, ...[300, 450, 600, 800, 1000, 1500].map((n) => h('option', { value: n, selected: n === intervalMs }, `cada ${n / 1000} s`)));
+  const mainBtn = h('button', { class: 'btn btn-primary btn-lg capture-btn', onClick: () => (running ? cancel() : start()) });
+  const help = h('p', { class: 'muted capture-help' });
+
+  root.append(
+    h('div', { class: 'capture' },
+      h('header', { class: 'topbar' },
+        h('button', { class: 'btn btn-icon', onClick: () => navigate(''), 'aria-label': 'Volver' }, icon('back')),
+        h('div', { class: 'brand' }, 'Nueva vista 360'),
+      ),
+      stage,
+      h('div', { class: 'capture-panel' },
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Modo de captura' }, ...modeBtns),
+        h('div', { class: 'capture-opts' }, framesSel, intervalSel),
+        help,
+        mainBtn,
+      ),
+    ),
+  );
+
+  function syncControls(): void {
+    modeBtns.forEach((b, i) => b.classList.toggle('active', (i === 0) === (mode === 'orbit')));
+    modeBtns.forEach((b) => (b.disabled = running));
+    framesSel.disabled = intervalSel.disabled = running;
+    intervalSel.hidden = mode !== 'turntable';
+    mainBtn.replaceChildren(icon(running ? 'stop' : 'camera'), running ? 'Cancelar' : 'Empezar captura');
+    mainBtn.classList.toggle('btn-danger', running);
+    help.textContent = mode === 'orbit'
+      ? 'Coloca el objeto en el centro y camina a su alrededor a velocidad constante, manteniendo la misma altura. Las fotos se toman solas.'
+      : 'Deja el teléfono fijo frente a una plataforma giratoria. Se toma una foto en cada intervalo.';
+  }
+
+  function drawRing(done: number, progressDeg = 0): void {
+    ring.replaceChildren();
+    const n = frameCount;
+    const r = 46;
+    for (let i = 0; i < n; i++) {
+      const a0 = ((i / n) * 360 - 90 + 0.8) * (Math.PI / 180);
+      const a1 = (((i + 1) / n) * 360 - 90 - 0.8) * (Math.PI / 180);
+      const p = document.createElementNS(SVG, 'path');
+      p.setAttribute('d', `M ${r * Math.cos(a0)} ${r * Math.sin(a0)} A ${r} ${r} 0 0 1 ${r * Math.cos(a1)} ${r * Math.sin(a1)}`);
+      p.classList.add('ring-seg');
+      if (i < done) p.classList.add('done');
+      ring.appendChild(p);
+    }
+    if (running && mode === 'orbit') {
+      const a = (progressDeg - 90) * (Math.PI / 180);
+      const dot = document.createElementNS(SVG, 'circle');
+      dot.setAttribute('cx', String(r * Math.cos(a)));
+      dot.setAttribute('cy', String(r * Math.sin(a)));
+      dot.setAttribute('r', '2.6');
+      dot.classList.add('ring-dot');
+      ring.appendChild(dot);
+    }
+    counter.textContent = running ? `${done} / ${n}` : '';
+  }
+
+  // ---------- Cámara ----------
+  async function startCamera(): Promise<void> {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      });
+      if (signal.aborted) return stopCamera();
+      video.srcObject = stream;
+      await video.play().catch(() => undefined);
+    } catch (e) {
+      const name = (e as DOMException).name;
+      hint.textContent = name === 'NotAllowedError'
+        ? 'Necesitas permitir el acceso a la cámara para capturar.'
+        : 'No se pudo abrir la cámara.';
+      mainBtn.disabled = true;
+    }
+  }
+
+  function stopCamera(): void {
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+  }
+
+  const grabCanvas = document.createElement('canvas');
+
+  /** Recorta el centro cuadrado del video (lo mismo que se ve en pantalla). */
+  function grab(): Promise<Blob> {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const side = Math.min(vw, vh);
+    const size = Math.min(side, MAX_FRAME);
+    grabCanvas.width = grabCanvas.height = size;
+    const ctx = grabCanvas.getContext('2d')!;
+    ctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, size, size);
+    // toBlob copia el contenido al llamarlo, así que el canvas puede reutilizarse.
+    return canvasToBlob(grabCanvas, 'image/jpeg', 0.9);
+  }
+
+  function flash(): void {
+    stage.classList.remove('flash');
+    void stage.offsetWidth;
+    stage.classList.add('flash');
+    navigator.vibrate?.(15);
+  }
+
+  // ---------- Captura ----------
+  async function start(): Promise<void> {
+    if (!stream || video.videoWidth === 0) return toast('La cámara aún no está lista.');
+    if (mode === 'orbit' && !(await requestOrientationPermission())) {
+      return toast(
+        'Chrome bloqueó los sensores de movimiento. Actívalos en la configuración del sitio (ícono junto a la dirección) o usa el modo plataforma giratoria.',
+        undefined,
+        7000,
+      );
+    }
+    running = true;
+    frames = [];
+    syncControls();
+    wakeLock = await navigator.wakeLock?.request('screen').catch(() => null) ?? null;
+    if (mode === 'orbit') startOrbit();
+    else startTurntable();
+  }
+
+  function startOrbit(): void {
+    const planner = new OrbitPlanner(frameCount);
+    const tracker = new RotationTracker();
+    let baseBeta: number | null = null;
+    let lastWarn = 0;
+    let sensorSeen = false;
+
+    frames[0] = grab();
+    frames[0].then((b) => {
+      ghostUrl = URL.createObjectURL(b);
+      ghost.src = ghostUrl;
+    });
+    flash();
+    drawRing(1);
+    hint.textContent = 'Empieza a caminar alrededor del objeto.';
+
+    stopSensors = watchOrientation((s) => {
+      sensorSeen = true;
+      if (s.heading === null) {
+        hint.textContent = 'Sostén el teléfono en vertical, apuntando al objeto.';
+        return;
+      }
+      baseBeta ??= s.beta;
+      const total = tracker.update(s.heading);
+      const now = performance.now();
+      for (const e of planner.update(total)) {
+        if (e.type === 'capture') {
+          frames[e.index] = grab();
+          flash();
+          if (e.duplicate && now - lastWarn > 1500) {
+            hint.textContent = 'Más despacio, por favor.';
+            lastWarn = now;
+          }
+        } else if (e.type === 'backwards' && now - lastWarn > 1500) {
+          hint.textContent = 'Sigue girando en el mismo sentido.';
+          lastWarn = now;
+        } else if (e.type === 'done') {
+          void finish(planner.direction > 0);
+          return;
+        }
+      }
+      if (now - lastWarn > 1500) {
+        hint.textContent = Math.abs(s.beta - baseBeta) > 12
+          ? 'Mantén el teléfono a la misma altura e inclinación.'
+          : 'Bien, sigue así.';
+      }
+      // Fantasma del primer fotograma para cerrar bien la vuelta
+      ghost.hidden = planner.progress < 360 - planner.step * 3;
+      drawRing(planner.captured, planner.progress);
+    });
+
+    timer = window.setTimeout(() => {
+      if (!sensorSeen && running) {
+        cancel(true);
+        toast('No se detecta el giroscopio en este dispositivo. Usa el modo plataforma giratoria.', undefined, 6000);
+      }
+    }, 2000);
+  }
+
+  function startTurntable(): void {
+    let countdown = 3;
+    hint.textContent = `Empieza en ${countdown}…`;
+    drawRing(0);
+    timer = window.setInterval(() => {
+      countdown--;
+      if (countdown > 0) {
+        hint.textContent = `Empieza en ${countdown}…`;
+        return;
+      }
+      clearInterval(timer);
+      hint.textContent = 'Capturando…';
+      const shoot = () => {
+        frames.push(grab());
+        flash();
+        drawRing(frames.length);
+        if (frames.length >= frameCount) {
+          clearInterval(timer);
+          void finish(false);
+        }
+      };
+      shoot();
+      timer = window.setInterval(shoot, intervalMs);
+    }, 1000);
+  }
+
+  function stopCapture(): void {
+    running = false;
+    clearTimeout(timer);
+    clearInterval(timer);
+    stopSensors?.();
+    stopSensors = null;
+    void wakeLock?.release().catch(() => undefined);
+    wakeLock = null;
+    ghost.hidden = true;
+  }
+
+  async function cancel(silent = false): Promise<void> {
+    if (!silent) {
+      const ok = await dialog({
+        title: '¿Cancelar la captura?',
+        body: 'Se descartarán las fotos tomadas.',
+        actions: [
+          { label: 'Seguir', value: 'no' },
+          { label: 'Descartar', value: 'yes', primary: true },
+        ],
+      });
+      if (ok !== 'yes' || !running) return;
+    }
+    stopCapture();
+    frames = [];
+    hint.textContent = '';
+    syncControls();
+    drawRing(0);
+  }
+
+  async function finish(reverse: boolean): Promise<void> {
+    stopCapture();
+    hint.textContent = 'Guardando…';
+    mainBtn.disabled = true;
+    try {
+      const blobs = await Promise.all(frames);
+      const id = newId();
+      const createdAt = Date.now();
+      await saveSpin(
+        {
+          id,
+          name: `Vista ${formatDate(createdAt)}`,
+          createdAt,
+          frameCount: blobs.length,
+          frameSize: Math.min(MAX_FRAME, video.videoWidth, video.videoHeight),
+          reverse,
+          start: 0,
+          thumb: await makeThumb(blobs[0]),
+        },
+        blobs,
+      );
+      navigate(`ver/${id}`, true);
+    } catch (e) {
+      console.error(e);
+      toast('No se pudo guardar la captura.');
+      mainBtn.disabled = false;
+      syncControls();
+    }
+  }
+
+  signal.addEventListener('abort', () => {
+    stopCapture();
+    stopCamera();
+    if (ghostUrl) URL.revokeObjectURL(ghostUrl);
+  });
+
+  syncControls();
+  drawRing(0);
+  await startCamera();
+};
