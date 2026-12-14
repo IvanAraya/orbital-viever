@@ -1,0 +1,51 @@
+import { newId, saveSpin } from '../storage/db';
+import { makeThumb, NotASpinError, readSheet } from './sheet';
+
+export interface ImportResult {
+  ids: string[];
+  errors: string[];
+}
+
+/** Importa imágenes Spin360 a la galería local. */
+export async function importFiles(files: { file: Blob; name: string }[]): Promise<ImportResult> {
+  const result: ImportResult = { ids: [], errors: [] };
+  for (const { file, name } of files) {
+    try {
+      const s = await readSheet(file);
+      const id = newId();
+      await saveSpin(
+        {
+          id,
+          name: s.name ?? 'Vista compartida',
+          createdAt: Date.now(),
+          frameCount: s.frames.length,
+          frameSize: s.frameSize,
+          reverse: s.header.reverse,
+          start: 0,
+          thumb: await makeThumb(s.frames[0]),
+        },
+        s.frames,
+      );
+      result.ids.push(id);
+    } catch (e) {
+      result.errors.push(
+        e instanceof NotASpinError ? `«${name}» no es una vista Spin360.` : `No se pudo abrir «${name}».`,
+      );
+      if (!(e instanceof NotASpinError)) console.error(e);
+    }
+  }
+  return result;
+}
+
+/** Abre un selector de archivos de imagen. */
+export function pickFiles(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp,image/*';
+    input.multiple = true;
+    input.addEventListener('change', () => resolve([...(input.files ?? [])]));
+    input.addEventListener('cancel', () => resolve([]));
+    input.click();
+  });
+}

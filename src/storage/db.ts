@@ -1,0 +1,98 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+
+export interface SpinMeta {
+  id: string;
+  name: string;
+  createdAt: number;
+  frameCount: number;
+  frameSize: number;
+  /** Invierte el sentido de giro al reproducir. */
+  reverse: boolean;
+  /** Índice del fotograma inicial. */
+  start: number;
+  thumb: Blob;
+}
+
+export interface InboxItem {
+  id: string;
+  file: Blob;
+  name: string;
+  receivedAt: number;
+}
+
+interface Schema extends DBSchema {
+  spins: { key: string; value: SpinMeta; indexes: { byDate: number } };
+  frames: { key: string; value: Blob };
+  inbox: { key: string; value: InboxItem };
+}
+
+let dbPromise: Promise<IDBPDatabase<Schema>> | undefined;
+
+function db(): Promise<IDBPDatabase<Schema>> {
+  dbPromise ??= openDB<Schema>('spin360', 1, {
+    upgrade(d) {
+      const spins = d.createObjectStore('spins', { keyPath: 'id' });
+      spins.createIndex('byDate', 'createdAt');
+      d.createObjectStore('frames');
+      d.createObjectStore('inbox', { keyPath: 'id' });
+    },
+  });
+  return dbPromise;
+}
+
+const frameKey = (id: string, i: number) => `${id}:${String(i).padStart(4, '0')}`;
+
+export function newId(): string {
+  return crypto.randomUUID();
+}
+
+export async function saveSpin(meta: SpinMeta, frames: Blob[]): Promise<void> {
+  const d = await db();
+  const tx = d.transaction(['spins', 'frames'], 'readwrite');
+  frames.forEach((f, i) => tx.objectStore('frames').put(f, frameKey(meta.id, i)));
+  tx.objectStore('spins').put({ ...meta, frameCount: frames.length });
+  await tx.done;
+}
+
+export async function listSpins(): Promise<SpinMeta[]> {
+  const all = await (await db()).getAllFromIndex('spins', 'byDate');
+  return all.reverse();
+}
+
+export async function getSpin(id: string): Promise<SpinMeta | undefined> {
+  return (await db()).get('spins', id);
+}
+
+export async function updateSpin(id: string, patch: Partial<Omit<SpinMeta, 'id'>>): Promise<void> {
+  const d = await db();
+  const cur = await d.get('spins', id);
+  if (cur) await d.put('spins', { ...cur, ...patch });
+}
+
+export async function getFrames(meta: SpinMeta): Promise<Blob[]> {
+  const d = await db();
+  const range = IDBKeyRange.bound(`${meta.id}:`, `${meta.id};`, false, true);
+  return d.getAll('frames', range);
+}
+
+export async function deleteSpin(id: string): Promise<void> {
+  const d = await db();
+  const tx = d.transaction(['spins', 'frames'], 'readwrite');
+  await tx.objectStore('frames').delete(IDBKeyRange.bound(`${id}:`, `${id};`, false, true));
+  await tx.objectStore('spins').delete(id);
+  await tx.done;
+}
+
+export async function addToInbox(file: Blob, name: string): Promise<void> {
+  await (await db()).put('inbox', { id: newId(), file, name, receivedAt: Date.now() });
+}
+
+/** Devuelve y vacía la bandeja de archivos recibidos. */
+export async function takeInbox(): Promise<InboxItem[]> {
+  const d = await db();
+  const tx = d.transaction('inbox', 'readwrite');
+  const items = await tx.store.getAll();
+  await tx.store.clear();
+  await tx.done;
+  return items.sort((a, b) => a.receivedAt - b.receivedAt);
+}
