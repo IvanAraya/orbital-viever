@@ -33,16 +33,19 @@ export function appUrl(): string {
   return u.href;
 }
 
-/** Enlace que abre directamente la pantalla para elegir la imagen recibida. */
-export function openLink(): string {
-  return `${appUrl()}#/abrir?desde=enlace`;
+/**
+ * Enlace del mensaje. Si la vista ya está en el dispositivo (quien la envió, o
+ * quien ya la abrió antes), se abre directamente; si no, se pide elegir la imagen.
+ */
+export function openLink(meta: SpinMeta): string {
+  return `${appUrl()}#/abrir?desde=enlace&v=${encodeURIComponent(meta.shareId ?? meta.id)}`;
 }
 
 export type ShareResult = 'shared' | 'cancelled' | 'downloaded' | 'needs-gesture';
 
 /** Comparte la imagen con el menú del sistema (WhatsApp, etc.) o la descarga. */
 export async function shareFile(meta: SpinMeta, file: File): Promise<ShareResult> {
-  const text = `Vista 360° de «${meta.name}». Toca el enlace y elige esta imagen para girarla: ${openLink()}`;
+  const text = `Vista 360° de «${meta.name}». Toca el enlace y elige esta imagen para girarla: ${openLink(meta)}`;
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], text, title: meta.name });

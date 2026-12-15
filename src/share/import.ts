@@ -7,7 +7,10 @@ export interface ImportResult {
 }
 
 /** Importa imágenes Spin360 a la galería local. */
-export async function importFiles(files: { file: Blob; name: string }[]): Promise<ImportResult> {
+export async function importFiles(
+  files: { file: Blob; name: string }[],
+  shareId?: string,
+): Promise<ImportResult> {
   const result: ImportResult = { ids: [], errors: [] };
   for (const { file, name } of files) {
     try {
@@ -23,6 +26,8 @@ export async function importFiles(files: { file: Blob; name: string }[]): Promis
           reverse: s.header.reverse,
           start: 0,
           thumb: await makeThumb(s.frames[0]),
+          // Solo se asocia al enlace si se eligió una única imagen.
+          shareId: files.length === 1 ? shareId : undefined,
         },
         s.frames,
       );
