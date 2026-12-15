@@ -21,6 +21,8 @@ export interface SpinMeta {
    * aquí es su propio id; en las recibidas, el id del enlace con que se abrieron.
    */
   shareId?: string;
+  /** Espacio que ocupa la vista en el dispositivo (fotos y miniatura), en bytes. */
+  bytes?: number;
 }
 
 export interface InboxItem {
@@ -76,7 +78,8 @@ export async function saveSpin(meta: SpinMeta, frames: Blob[]): Promise<void> {
   const d = await db();
   const tx = d.transaction(['spins', 'frames'], 'readwrite');
   frames.forEach((f, i) => tx.objectStore('frames').put(f, frameKey(meta.id, i)));
-  tx.objectStore('spins').put({ ...meta, frameCount: frames.length });
+  const bytes = frames.reduce((n, f) => n + f.size, meta.thumb.size);
+  tx.objectStore('spins').put({ ...meta, frameCount: frames.length, bytes });
   await tx.done;
 }
 
@@ -107,6 +110,15 @@ export async function getFrames(meta: SpinMeta): Promise<Blob[]> {
   const d = await db();
   const range = IDBKeyRange.bound(`${meta.id}:`, `${meta.id};`, false, true);
   return d.getAll('frames', range);
+}
+
+/** Tamaño de la vista; en las vistas antiguas se calcula una vez y se guarda. */
+export async function spinBytes(meta: SpinMeta): Promise<number> {
+  if (meta.bytes !== undefined) return meta.bytes;
+  const frames = await getFrames(meta);
+  const bytes = frames.reduce((n, f) => n + f.size, meta.thumb.size);
+  await updateSpin(meta.id, { bytes });
+  return bytes;
 }
 
 export async function deleteSpin(id: string): Promise<void> {

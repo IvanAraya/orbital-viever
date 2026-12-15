@@ -1,8 +1,8 @@
 import { navigate, type View } from '../router';
 import { canInstall, onInstallChange, promptInstall } from '../pwa/install';
 import { importFiles, pickFiles } from '../share/import';
-import { listSpins } from '../storage/db';
-import { formatDate, h, icon, toast } from '../ui/dom';
+import { listSpins, spinBytes } from '../storage/db';
+import { formatBytes, formatDate, h, icon, toast } from '../ui/dom';
 
 export async function openFiles(files: File[], shareId?: string): Promise<void> {
   if (files.length === 0) return;
@@ -23,6 +23,7 @@ export const homeView: View = async ({ root, signal }) => {
   syncInstall();
   signal.addEventListener('abort', onInstallChange(syncInstall));
 
+  const total = h('span', { class: 'total' });
   const gallery = h('div', { class: 'gallery', 'aria-live': 'polite' });
 
   root.append(
@@ -40,7 +41,7 @@ export const homeView: View = async ({ root, signal }) => {
         h('p', {}, 'Rodea un objeto, o gira sobre ti mismo para un paisaje: la app toma una foto en cada ángulo usando el giroscopio.'),
         h('button', { class: 'btn btn-primary btn-lg', onClick: () => navigate('capturar') }, icon('camera'), 'Nueva vista 360'),
       ),
-      h('h2', { class: 'section-title' }, 'Tu galería'),
+      h('h2', { class: 'section-title' }, 'Tu galería', total),
       gallery,
       h('p', { class: 'hint' },
         '¿Te enviaron una vista 360 por WhatsApp? Compártela desde WhatsApp con Spin360, o guárdala y pulsa «Abrir».'),
@@ -68,18 +69,26 @@ export const homeView: View = async ({ root, signal }) => {
   }
   const urls: string[] = [];
   signal.addEventListener('abort', () => urls.forEach((u) => URL.revokeObjectURL(u)));
+  const sizes: Promise<number>[] = [];
   for (const s of spins) {
     const url = URL.createObjectURL(s.thumb);
     urls.push(url);
+    const info = h('small', {}, `${s.frameCount} fotos`);
+    const size = spinBytes(s).catch(() => 0);
+    sizes.push(size);
+    void size.then((b) => { if (b) info.textContent += ` · ${formatBytes(b)}`; });
     gallery.append(
       h('a', { class: 'card', href: `#/ver/${s.id}` },
         h('img', { src: url, alt: '', loading: 'lazy' }),
         h('span', { class: 'badge' }, s.kind === 'panorama' ? 'Paisaje 360°' : '360°'),
         h('div', { class: 'card-body' },
           h('strong', {}, s.name),
-          h('small', {}, `${formatDate(s.createdAt)} · ${s.frameCount} fotos`),
+          h('small', {}, formatDate(s.createdAt)),
+          info,
         ),
       ),
     );
   }
+  const sum = (await Promise.all(sizes)).reduce((a, b) => a + b, 0);
+  if (!signal.aborted && sum) total.textContent = ` · ${formatBytes(sum)} en total`;
 };

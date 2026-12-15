@@ -73,6 +73,7 @@ a { color: inherit; }
 .hero h1 { font-size: clamp(1.5rem, 5vw, 2.2rem); }
 .hero p { color: var(--muted); max-width: 52ch; }
 .section-title { font-size: 1rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-top: 1rem; }
+.section-title .total { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .75rem; margin-bottom: 1.5rem; }
 .card {
   position: relative; display: block; text-decoration: none; border-radius: var(--radius); overflow: hidden;
