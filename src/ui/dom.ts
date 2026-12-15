@@ -102,6 +102,13 @@ export function dialog<T extends string>(opts: {
   });
 }
 
+/** Tamaño legible: «850 KB», «1,8 MB». */
+export function formatBytes(n: number): string {
+  const fmt = (v: number, d: number) => new Intl.NumberFormat('es', { maximumFractionDigits: d }).format(v);
+  if (n < 1024 * 1024) return `${fmt(Math.max(1, Math.round(n / 1024)), 0)} KB`;
+  return `${fmt(n / (1024 * 1024), n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
 export function formatDate(ts: number): string {
   return new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(ts);
 }
