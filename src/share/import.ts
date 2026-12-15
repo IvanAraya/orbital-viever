@@ -14,7 +14,7 @@ export async function importFiles(
   const result: ImportResult = { ids: [], errors: [] };
   for (const { file, name } of files) {
     try {
-      const s = await readSheet(file);
+      const s = await readSheet(await toMemory(file));
       const id = newId();
       await saveSpin(
         {
@@ -36,13 +36,55 @@ export async function importFiles(
       );
       result.ids.push(id);
     } catch (e) {
-      result.errors.push(
-        e instanceof NotASpinError ? `«${name}» no es una vista Spin360.` : `No se pudo abrir «${name}».`,
-      );
-      if (!(e instanceof NotASpinError)) console.error(e);
+      result.errors.push(describeError(e, name));
+      if (!(e instanceof NotASpinError)) console.error('Spin360: error al abrir', name, e);
     }
   }
   return result;
+}
+
+export class FileReadError extends Error {
+  constructor(cause: unknown) {
+    super(errorDetail(cause));
+    this.name = 'FileReadError';
+  }
+}
+
+function errorDetail(e: unknown): string {
+  if (e instanceof Error) return `${e.name}: ${e.message}`;
+  if (e instanceof Event) return `Evento ${e.type}`;
+  return String(e);
+}
+
+/** Mensaje para el usuario, con una línea técnica que ayuda a diagnosticar. */
+export function describeError(e: unknown, name: string): string {
+  if (e instanceof NotASpinError) return `«${name}» no es una vista Spin360.`;
+  if (e instanceof DOMException && e.name === 'QuotaExceededError')
+    return `No hay espacio suficiente en el dispositivo para guardar «${name}».`;
+  if (e instanceof FileReadError)
+    return `El navegador no pudo leer «${name}». Prueba elegirla desde la app Archivos. (${e.message})`;
+  return `No se pudo abrir «${name}». (${errorDetail(e)})`;
+}
+
+/**
+ * Copia el archivo a memoria antes de procesarlo. En Chrome para Android,
+ * los archivos del selector de fotos apuntan a contenido externo
+ * (content://) y pueden fallar en lecturas parciales posteriores; una
+ * copia completa evita depender del origen después de la primera lectura.
+ */
+export async function toMemory(file: Blob): Promise<Blob> {
+  let buf: ArrayBuffer;
+  try {
+    buf = await file.arrayBuffer();
+  } catch (first) {
+    try {
+      buf = await new Response(file).arrayBuffer();
+    } catch {
+      throw new FileReadError(first);
+    }
+  }
+  if (buf.byteLength === 0) throw new FileReadError(new Error('El archivo está vacío'));
+  return new Blob([buf], { type: file.type || 'image/jpeg' });
 }
 
 /** Abre un selector de archivos de imagen. */
