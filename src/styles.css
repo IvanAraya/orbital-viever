@@ -181,3 +181,9 @@ select, .input {
 .dialog-actions { display: flex; gap: .5rem; justify-content: flex-end; margin-top: 1rem; }
 .dialog-actions.vertical { flex-direction: column; }
 .dialog-actions.vertical .btn { width: 100%; }
+
+/* ---------- Plataforma giratoria: tiempo por vuelta ---------- */
+.turn-row { display: grid; grid-template-columns: 1fr 5.5rem auto; align-items: center; gap: .5rem; font-weight: 600; font-size: .92rem; }
+.turn-input { min-width: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.stopwatch-btn { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.capture-help.error { color: #ffb4b4; }

@@ -1,5 +1,6 @@
 import { OrbitPlanner } from '../capture/orbit';
 import { RotationTracker, requestOrientationPermission, watchOrientation } from '../capture/orientation';
+import { MAX_TURN_S, MIN_TURN_S, formatSeconds, shotTimes, validateTurn } from '../capture/turntable';
 import { navigate, type View } from '../router';
 import { canvasToBlob, makeThumb } from '../share/sheet';
 import { newId, saveSpin } from '../storage/db';
@@ -14,8 +15,11 @@ const SVG = 'http://www.w3.org/2000/svg';
 export const captureView: View = async ({ root, signal }) => {
   let mode: Mode = (localStorage.getItem('spin360.mode') as Mode) || 'orbit';
   let frameCount = Number(localStorage.getItem('spin360.frames')) || 36;
-  let intervalMs = Number(localStorage.getItem('spin360.interval')) || 600;
+  let turnSeconds = Number(localStorage.getItem('spin360.turnSeconds')) || 20;
   let running = false;
+  let shotTimers: number[] = [];
+  let progressRaf = 0;
+  let stopwatch: { start: number; raf: number } | null = null;
   let stream: MediaStream | null = null;
   let stopSensors: (() => void) | null = null;
   let timer = 0;
@@ -41,12 +45,21 @@ export const captureView: View = async ({ root, signal }) => {
   );
   const framesSel = h('select', {
     'aria-label': 'Fotos por vuelta',
-    onChange: () => { frameCount = Number(framesSel.value); localStorage.setItem('spin360.frames', framesSel.value); drawRing(0); },
+    onChange: () => { frameCount = Number(framesSel.value); localStorage.setItem('spin360.frames', framesSel.value); drawRing(0); syncControls(); },
   }, ...[24, 36, 48, 72].map((n) => h('option', { value: n, selected: n === frameCount }, `${n} fotos`)));
-  const intervalSel = h('select', {
-    'aria-label': 'Intervalo entre fotos',
-    onChange: () => { intervalMs = Number(intervalSel.value); localStorage.setItem('spin360.interval', intervalSel.value); },
-  }, ...[300, 450, 600, 800, 1000, 1500].map((n) => h('option', { value: n, selected: n === intervalMs }, `cada ${n / 1000} s`)));
+  // Plataforma: tiempo que tarda en dar una vuelta completa (escrito o cronometrado).
+  const turnInput = h('input', {
+    type: 'number', class: 'input turn-input', step: '0.1', min: MIN_TURN_S, max: MAX_TURN_S,
+    inputMode: 'decimal', value: String(turnSeconds), 'aria-label': 'Tiempo por vuelta en segundos',
+    onInput: () => {
+      turnSeconds = Number(turnInput.value.replace(',', '.'));
+      if (Number.isFinite(turnSeconds) && turnSeconds > 0) localStorage.setItem('spin360.turnSeconds', String(turnSeconds));
+      syncControls();
+    },
+  });
+  const timeBtn = h('button', { class: 'btn stopwatch-btn', onClick: () => toggleStopwatch() });
+  const turnRow = h('label', { class: 'turn-row' },
+    h('span', {}, 'Tiempo por vuelta (s)'), turnInput, timeBtn);
   const mainBtn = h('button', { class: 'btn btn-primary btn-lg capture-btn', onClick: () => (running ? cancel() : start()) });
   const help = h('p', { class: 'muted capture-help' });
 
@@ -60,7 +73,8 @@ export const captureView: View = async ({ root, signal }) => {
   stage.append(
     h('div', { class: 'capture-panel' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Modo de captura' }, ...modeBtns),
-      h('div', { class: 'capture-opts' }, framesSel, intervalSel),
+      h('div', { class: 'capture-opts' }, framesSel),
+      turnRow,
       help,
       mainBtn,
     ),
@@ -70,13 +84,50 @@ export const captureView: View = async ({ root, signal }) => {
   function syncControls(): void {
     modeBtns.forEach((b, i) => b.classList.toggle('active', (i === 0) === (mode === 'orbit')));
     modeBtns.forEach((b) => (b.disabled = running));
-    framesSel.disabled = intervalSel.disabled = running;
-    intervalSel.hidden = mode !== 'turntable';
+    framesSel.disabled = turnInput.disabled = timeBtn.disabled = running;
+    turnRow.hidden = mode !== 'turntable';
+    if (mode !== 'turntable' || running) cancelStopwatch();
+    if (!stopwatch) timeBtn.textContent = 'Cronometrar';
     mainBtn.replaceChildren(icon(running ? 'stop' : 'camera'), running ? 'Cancelar' : 'Empezar captura');
     mainBtn.classList.toggle('btn-danger', running);
-    help.textContent = mode === 'orbit'
+    const error = mode === 'turntable' && !running ? validateTurn(turnSeconds * 1000, frameCount) : null;
+    mainBtn.disabled = !!error;
+    help.classList.toggle('error', !!error);
+    if (running) {
+      if (mode === 'turntable') help.textContent = 'Mantén el teléfono quieto hasta que termine la vuelta.';
+      return;
+    }
+    help.textContent = error ?? (mode === 'orbit'
       ? 'Coloca el objeto en el centro y camina a su alrededor a velocidad constante, manteniendo la misma altura. Las fotos se toman solas.'
-      : 'Deja el teléfono fijo frente a una plataforma giratoria. Se toma una foto en cada intervalo.';
+      : stopwatch
+        ? 'Toca Detener cuando la marca vuelva a pasar frente al mismo punto.'
+        : 'Deja el teléfono fijo frente a la plataforma girando e indica cuánto tarda en dar una vuelta. Para medirlo, toca Cronometrar cuando una marca de la plataforma pase frente a un punto fijo y Detener cuando vuelva a pasar.');
+  }
+
+  // ---------- Cronómetro de la vuelta ----------
+  function toggleStopwatch(): void {
+    if (!stopwatch) {
+      stopwatch = { start: performance.now(), raf: 0 };
+      const tick = () => {
+        if (!stopwatch) return;
+        timeBtn.textContent = `Detener · ${formatSeconds(performance.now() - stopwatch.start)} s`;
+        stopwatch.raf = requestAnimationFrame(tick);
+      };
+      tick();
+      syncControls();
+      return;
+    }
+    const ms = performance.now() - stopwatch.start;
+    cancelStopwatch();
+    turnSeconds = Math.round(ms / 100) / 10;
+    turnInput.value = String(turnSeconds);
+    localStorage.setItem('spin360.turnSeconds', String(turnSeconds));
+    syncControls();
+  }
+
+  function cancelStopwatch(): void {
+    if (stopwatch) cancelAnimationFrame(stopwatch.raf);
+    stopwatch = null;
   }
 
   function drawRing(done: number, progressDeg = 0): void {
@@ -92,7 +143,7 @@ export const captureView: View = async ({ root, signal }) => {
       if (i < done) p.classList.add('done');
       ring.appendChild(p);
     }
-    if (running && mode === 'orbit') {
+    if (running) {
       const a = (progressDeg - 90) * (Math.PI / 180);
       const dot = document.createElementNS(SVG, 'circle');
       dot.setAttribute('cx', String(r * Math.cos(a)));
@@ -170,6 +221,10 @@ export const captureView: View = async ({ root, signal }) => {
         7000,
       );
     }
+    if (mode === 'turntable') {
+      const error = validateTurn(turnSeconds * 1000, frameCount);
+      if (error) return toast(error);
+    }
     running = true;
     frames = [];
     syncControls();
@@ -238,6 +293,8 @@ export const captureView: View = async ({ root, signal }) => {
   }
 
   function startTurntable(): void {
+    const turnMs = turnSeconds * 1000;
+    const times = shotTimes(turnMs, frameCount);
     let countdown = 3;
     hint.textContent = `Empieza en ${countdown}…`;
     drawRing(0);
@@ -248,18 +305,22 @@ export const captureView: View = async ({ root, signal }) => {
         return;
       }
       clearInterval(timer);
-      hint.textContent = 'Capturando…';
+      // Cada foto se programa respecto de t0 (no encadenando intervalos), así no se acumula desfase.
+      const t0 = performance.now();
       const shoot = () => {
         frames.push(grab());
         flash();
-        drawRing(frames.length);
-        if (frames.length >= frameCount) {
-          clearInterval(timer);
-          void finish(false);
-        }
+        if (frames.length >= frameCount) void finish(false);
       };
-      shoot();
-      timer = window.setInterval(shoot, intervalMs);
+      shotTimers = times.map((t) => window.setTimeout(shoot, Math.max(0, t0 + t - performance.now())));
+      const progress = () => {
+        if (!running) return;
+        const elapsed = Math.min(performance.now() - t0, turnMs);
+        drawRing(frames.length, (360 * elapsed) / turnMs);
+        hint.textContent = `Capturando… ${formatSeconds(elapsed)} / ${formatSeconds(turnMs)} s`;
+        progressRaf = requestAnimationFrame(progress);
+      };
+      progress();
     }, 1000);
   }
 
@@ -267,6 +328,9 @@ export const captureView: View = async ({ root, signal }) => {
     running = false;
     clearTimeout(timer);
     clearInterval(timer);
+    shotTimers.forEach((t) => clearTimeout(t));
+    shotTimers = [];
+    cancelAnimationFrame(progressRaf);
     stopSensors?.();
     stopSensors = null;
     void wakeLock?.release().catch(() => undefined);
@@ -327,6 +391,7 @@ export const captureView: View = async ({ root, signal }) => {
   }
 
   signal.addEventListener('abort', () => {
+    cancelStopwatch();
     stopCapture();
     stopCamera();
     if (ghostUrl) URL.revokeObjectURL(ghostUrl);
