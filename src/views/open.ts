@@ -1,6 +1,6 @@
 import { navigate, type View } from '../router';
 import { importFiles, pickFiles } from '../share/import';
-import { takeInbox } from '../storage/db';
+import { findByShareId, takeInbox } from '../storage/db';
 import { h, icon, toast } from '../ui/dom';
 import { openFiles } from './home';
 
@@ -14,6 +14,14 @@ export const openView: View = async ({ root, params, signal }) => {
     ),
     h('main', { class: 'page' }, status),
   );
+
+  // Enlace de una vista que ya está en este dispositivo: abrirla directamente.
+  const shareId = params.get('v') ?? undefined;
+  if (shareId) {
+    const known = await findByShareId(shareId);
+    if (signal.aborted) return;
+    if (known) return navigate(`ver/${known.id}`, true);
+  }
 
   const items = await takeInbox();
   if (signal.aborted) return;
@@ -38,7 +46,7 @@ export const openView: View = async ({ root, params, signal }) => {
           h('h1', {}, 'Te enviaron una vista 360°'),
           h('p', {}, 'Toca el botón y elige la imagen que llegó junto al enlace. La encontrarás entre tus fotos recientes.'))
         : h('p', {}, 'Elige una imagen de Spin360 (la cuadrícula de fotos que recibiste por WhatsApp).'),
-      h('button', { class: 'btn btn-primary btn-lg', onClick: async () => openFiles(await pickFiles()) },
+      h('button', { class: 'btn btn-primary btn-lg', onClick: async () => openFiles(await pickFiles(), shareId) },
         icon('open'), fromLink ? 'Elegir la imagen recibida' : 'Elegir imagen'),
       h('h2', { class: 'section-title' }, 'Desde WhatsApp'),
       h('ol', {},

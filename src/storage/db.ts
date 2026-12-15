@@ -11,6 +11,11 @@ export interface SpinMeta {
   /** Índice del fotograma inicial. */
   start: number;
   thumb: Blob;
+  /**
+   * Identificador que viaja en el enlace compartido. En las vistas creadas
+   * aquí es su propio id; en las recibidas, el id del enlace con que se abrieron.
+   */
+  shareId?: string;
 }
 
 export interface InboxItem {
@@ -61,6 +66,14 @@ export async function listSpins(): Promise<SpinMeta[]> {
 
 export async function getSpin(id: string): Promise<SpinMeta | undefined> {
   return (await db()).get('spins', id);
+}
+
+/** Busca la vista que corresponde al identificador de un enlace compartido. */
+export async function findByShareId(shareId: string): Promise<SpinMeta | undefined> {
+  const d = await db();
+  const own = await d.get('spins', shareId);
+  if (own) return own;
+  return (await d.getAll('spins')).find((s) => s.shareId === shareId);
 }
 
 export async function updateSpin(id: string, patch: Partial<Omit<SpinMeta, 'id'>>): Promise<void> {

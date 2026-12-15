@@ -4,10 +4,10 @@ import { importFiles, pickFiles } from '../share/import';
 import { listSpins } from '../storage/db';
 import { formatDate, h, icon, toast } from '../ui/dom';
 
-export async function openFiles(files: File[]): Promise<void> {
+export async function openFiles(files: File[], shareId?: string): Promise<void> {
   if (files.length === 0) return;
   toast('Abriendo…');
-  const { ids, errors } = await importFiles(files.map((f) => ({ file: f, name: f.name })));
+  const { ids, errors } = await importFiles(files.map((f) => ({ file: f, name: f.name })), shareId);
   if (errors.length) toast(errors.join(' '), undefined, 6000);
   if (ids.length === 1) navigate(`ver/${ids[0]}`);
   else if (ids.length > 1) {
