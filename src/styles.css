@@ -188,3 +188,19 @@ select, .input {
 .turn-input { min-width: 0; text-align: center; font-variant-numeric: tabular-nums; }
 .stopwatch-btn { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .capture-help.error { color: #ffb4b4; }
+
+/* Paso «Toca el objeto» al terminar una captura de objeto */
+.tap-overlay { position: absolute; inset: 0; z-index: 3; background: #000; }
+.tap-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; cursor: crosshair; touch-action: manipulation; }
+.tap-marker {
+  position: absolute; width: 64px; height: 64px; translate: -50% -50%; border-radius: 50%; pointer-events: none;
+  border: 3px solid var(--accent); box-shadow: 0 0 0 2px #000a, inset 0 0 0 2px #000a;
+}
+.tap-text {
+  position: absolute; left: 50%; top: calc(var(--safe-top) + 1rem); translate: -50% 0; width: min(90%, 26rem); text-align: center;
+  padding: .5rem .9rem; border-radius: 12px; background: #000b; font-weight: 600; pointer-events: none;
+}
+.tap-actions {
+  position: absolute; inset: auto 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: .6rem;
+  padding: 2rem 1rem calc(var(--safe-bottom) + 1rem); background: linear-gradient(transparent, #000c 40%);
+}

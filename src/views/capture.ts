@@ -1,8 +1,11 @@
 import { OrbitPlanner } from '../capture/orbit';
-import { RotationTracker, requestOrientationPermission, watchOrientation } from '../capture/orientation';
+import { RotationTracker, requestOrientationPermission, watchOrientation, watchRoll } from '../capture/orientation';
 import { MAX_TURN_S, MIN_TURN_S, formatSeconds, shotTimes, validateTurn } from '../capture/turntable';
 import { navigate, type View } from '../router';
 import { canvasToBlob, makeThumb } from '../share/sheet';
+import { applyPlan } from '../stabilize/apply';
+import { stabilize } from '../stabilize';
+import { identityPlan } from '../stabilize/plan';
 import { newId, saveSpin } from '../storage/db';
 import type { SpinKind } from '../share/format';
 import { dialog, formatDate, h, icon, toast } from '../ui/dom';
@@ -10,6 +13,11 @@ import { dialog, formatDate, h, icon, toast } from '../ui/dom';
 // Fotogramas verticales de teléfono (9:16), livianos para ver y compartir.
 const FRAME_W = 540;
 const FRAME_H = 960;
+// En modo Objeto se captura con más píxeles para poder recortar al estabilizar.
+const ORBIT_W = 720;
+const ORBIT_H = 1280;
+/** Inclinación máxima que se corrige (unos 20°); más allá se supone un error del sensor. */
+const MAX_ROLL = 0.35;
 type Mode = 'orbit' | 'turntable' | 'panorama';
 const MODES: { mode: Mode; label: string }[] = [
   { mode: 'orbit', label: 'Objeto' },
@@ -34,6 +42,12 @@ export const captureView: View = async ({ root, signal }) => {
   let timer = 0;
   let wakeLock: WakeLockSentinel | null = null;
   let frames: Promise<Blob>[] = [];
+  /** Inclinación del teléfono al tomar cada foto (modo Objeto). */
+  let rolls: number[] = [];
+  let currentRoll = 0;
+  let stopRoll: (() => void) | null = null;
+  let grabW = FRAME_W;
+  let grabH = FRAME_H;
   let ghostUrl = '';
 
   // ---------- Interfaz ----------
@@ -209,11 +223,11 @@ export const captureView: View = async ({ root, signal }) => {
       sh = vh;
       sw = (vh * FRAME_W) / FRAME_H;
     }
-    grabCanvas.width = FRAME_W;
-    grabCanvas.height = FRAME_H;
+    grabCanvas.width = grabW;
+    grabCanvas.height = grabH;
     const ctx = grabCanvas.getContext('2d')!;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, FRAME_W, FRAME_H);
+    ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, grabW, grabH);
     // toBlob copia el contenido al llamarlo, así que el canvas puede reutilizarse.
     return canvasToBlob(grabCanvas, 'image/jpeg', 0.85);
   }
@@ -241,6 +255,14 @@ export const captureView: View = async ({ root, signal }) => {
     }
     running = true;
     frames = [];
+    rolls = [];
+    currentRoll = 0;
+    const stabilizable = mode === 'orbit';
+    grabW = stabilizable ? ORBIT_W : FRAME_W;
+    grabH = stabilizable ? ORBIT_H : FRAME_H;
+    if (stabilizable) {
+      stopRoll = watchRoll((r) => { currentRoll = Math.max(-MAX_ROLL, Math.min(MAX_ROLL, r)); });
+    }
     syncControls();
     wakeLock = await navigator.wakeLock?.request('screen').catch(() => null) ?? null;
     if (usesGyro(mode)) startOrbit();
@@ -255,6 +277,7 @@ export const captureView: View = async ({ root, signal }) => {
     let sensorSeen = false;
 
     frames[0] = grab();
+    rolls[0] = currentRoll;
     frames[0].then((b) => {
       ghostUrl = URL.createObjectURL(b);
       ghost.src = ghostUrl;
@@ -276,6 +299,7 @@ export const captureView: View = async ({ root, signal }) => {
       for (const e of planner.update(total)) {
         if (e.type === 'capture') {
           frames[e.index] = grab();
+          rolls[e.index] = currentRoll;
           flash();
           if (e.duplicate && now - lastWarn > 1500) {
             hint.textContent = 'Más despacio, por favor.';
@@ -350,6 +374,8 @@ export const captureView: View = async ({ root, signal }) => {
     cancelAnimationFrame(progressRaf);
     stopSensors?.();
     stopSensors = null;
+    stopRoll?.();
+    stopRoll = null;
     void wakeLock?.release().catch(() => undefined);
     wakeLock = null;
     ghost.hidden = true;
@@ -379,7 +405,12 @@ export const captureView: View = async ({ root, signal }) => {
     hint.textContent = 'Guardando…';
     mainBtn.disabled = true;
     try {
-      const blobs = await Promise.all(frames);
+      let blobs = await Promise.all(frames);
+      let frameW = FRAME_W;
+      let frameH = FRAME_H;
+      if (grabW !== FRAME_W) {
+        ({ blobs, frameW, frameH } = await stabilizeFrames(blobs));
+      }
       const id = newId();
       const createdAt = Date.now();
       await saveSpin(
@@ -388,9 +419,9 @@ export const captureView: View = async ({ root, signal }) => {
           name: `Vista ${formatDate(createdAt)}`,
           createdAt,
           frameCount: blobs.length,
-          frameSize: FRAME_W,
-          frameWidth: FRAME_W,
-          frameHeight: FRAME_H,
+          frameSize: frameW,
+          frameWidth: frameW,
+          frameHeight: frameH,
           kind,
           reverse,
           start: 0,
@@ -404,6 +435,67 @@ export const captureView: View = async ({ root, signal }) => {
       toast('No se pudo guardar la captura.');
       mainBtn.disabled = false;
       syncControls();
+    }
+  }
+
+  // ---------- Estabilización (modo Objeto) ----------
+  /** Muestra la primera foto y espera a que se toque el objeto. Devuelve el punto en píxeles de la foto, o null. */
+  function askTap(first: Blob): Promise<{ x: number; y: number } | null> {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(first);
+      let point: { x: number; y: number } | null = null;
+      const img = h('img', { class: 'tap-image', src: url, alt: 'Primera foto de la vuelta' });
+      const marker = h('div', { class: 'tap-marker', hidden: true });
+      const done = h('button', { class: 'btn btn-primary', disabled: true, onClick: () => close(point) }, 'Estabilizar');
+      const overlay = h('div', { class: 'tap-overlay' },
+        img, marker,
+        h('div', { class: 'tap-text' }, 'Toca el objeto para mantenerlo centrado en toda la vuelta.'),
+        h('div', { class: 'tap-actions' },
+          h('button', { class: 'btn', onClick: () => close(null) }, 'Omitir'),
+          done,
+        ),
+      );
+      img.addEventListener('click', (e) => {
+        const r = img.getBoundingClientRect();
+        point = {
+          x: ((e.clientX - r.left) / r.width) * grabW,
+          y: ((e.clientY - r.top) / r.height) * grabH,
+        };
+        marker.style.left = `${e.clientX - r.left}px`;
+        marker.style.top = `${e.clientY - r.top}px`;
+        marker.hidden = false;
+        done.disabled = false;
+      });
+      function close(p: { x: number; y: number } | null): void {
+        overlay.remove();
+        URL.revokeObjectURL(url);
+        resolve(p);
+      }
+      signal.addEventListener('abort', () => close(null));
+      stage.append(overlay);
+    });
+  }
+
+  async function stabilizeFrames(blobs: Blob[]): Promise<{ blobs: Blob[]; frameW: number; frameH: number }> {
+    const tap = await askTap(blobs[0]);
+    hint.textContent = tap ? 'Estabilizando… 0 %' : 'Guardando…';
+    const angles = blobs.map((_, i) => rolls[i] ?? 0);
+    try {
+      const r = await stabilize(
+        { frames: blobs, angles, tap, plainW: FRAME_W, plainH: FRAME_H },
+        (f) => { if (tap) hint.textContent = `Estabilizando… ${Math.round(f * 100)} %`; },
+      );
+      if (tap && !r.stabilized) {
+        toast(`No se pudo estabilizar (${r.reason ?? 'seguimiento inseguro'}); se guardó sin cambios.`, undefined, 6000);
+      }
+      return { blobs: r.frames, frameW: r.outW, frameH: r.outH };
+    } catch (e) {
+      // Si el worker falla, se guardan las fotos solo reducidas.
+      console.error('Spin360: error al estabilizar', e);
+      if (tap) toast('No se pudo estabilizar; se guardó sin cambios.', undefined, 6000);
+      hint.textContent = 'Guardando…';
+      const plan = identityPlan(blobs.length, grabW, grabH, FRAME_W, FRAME_H);
+      return { blobs: await applyPlan(blobs, plan), frameW: FRAME_W, frameH: FRAME_H };
     }
   }
 
