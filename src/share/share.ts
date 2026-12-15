@@ -33,11 +33,16 @@ export function appUrl(): string {
   return u.href;
 }
 
+/** Enlace que abre directamente la pantalla para elegir la imagen recibida. */
+export function openLink(): string {
+  return `${appUrl()}#/abrir?desde=enlace`;
+}
+
 export type ShareResult = 'shared' | 'cancelled' | 'downloaded' | 'needs-gesture';
 
 /** Comparte la imagen con el menú del sistema (WhatsApp, etc.) o la descarga. */
 export async function shareFile(meta: SpinMeta, file: File): Promise<ShareResult> {
-  const text = `Vista 360° «${meta.name}». Ábrela con Spin360: ${appUrl()}`;
+  const text = `Vista 360° de «${meta.name}». Toca el enlace y elige esta imagen para girarla: ${openLink()}`;
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], text, title: meta.name });

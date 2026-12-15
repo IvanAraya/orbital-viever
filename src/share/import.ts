@@ -42,7 +42,9 @@ export function pickFiles(): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/jpeg,image/png,image/webp,image/*';
+    // Solo «image/*»: así Chrome para Android usa el selector de fotos del
+    // sistema, que muestra primero las imágenes recientes (las de WhatsApp incluidas).
+    input.accept = 'image/*';
     input.multiple = true;
     input.addEventListener('change', () => resolve([...(input.files ?? [])]));
     input.addEventListener('cancel', () => resolve([]));
