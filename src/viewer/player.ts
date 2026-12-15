@@ -1,8 +1,13 @@
-import { watchOrientation } from '../capture/orientation';
+import { RotationTracker, watchOrientation } from '../capture/orientation';
+import type { SpinKind } from '../share/format';
+import { blendAt, frameAt } from './frames';
 
 /** Ancho máximo de los fotogramas decodificados para reproducir. */
 const PLAYBACK_WIDTH = 720;
-const TURN_MS = 6000;
+/** Duración de una vuelta en reproducción automática. */
+const TURN_MS: Record<SpinKind, number> = { object: 6000, panorama: 30000 };
+/** Campo de visión horizontal aproximado de la cámara en vertical: lo que abarca el ancho de la pantalla en paisaje. */
+const PANORAMA_FOV_DEG = 45;
 
 /**
  * Reproductor de vistas 360 en canvas: arrastre con inercia, reproducción
@@ -26,14 +31,18 @@ export class SpinPlayer {
   private drag: { x: number; y: number; pos: number; t: number; tx: number; ty: number } | null = null;
   private pinch: { d: number; mx: number; my: number; s: number; tx: number; ty: number } | null = null;
   private lastTap = 0;
+  /** true cuando el usuario ya tocó la vista (para no iniciar la reproducción automática encima). */
+  interacted = false;
   private resizeObs: ResizeObserver;
   onFrame?: (index: number) => void;
   onAutoplayChange?: (on: boolean) => void;
+  /** Mensaje para el usuario sobre el uso del giroscopio (se emite una sola vez). */
+  onGyroHint?: (message: string) => void;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly frames: Blob[],
-    private readonly opts: { reverse: boolean; start: number; frameWidth: number; frameHeight: number },
+    private readonly opts: { reverse: boolean; start: number; frameWidth: number; frameHeight: number; kind: SpinKind },
   ) {
     const c = canvas;
     c.style.touchAction = 'none';
@@ -67,9 +76,15 @@ export class SpinPlayer {
   }
 
   get index(): number {
-    const n = this.frames.length;
-    const p = Math.round(this.pos) * (this.opts.reverse ? -1 : 1) + this.opts.start;
-    return ((p % n) + n) % n;
+    return this.frameAt(Math.round(this.pos));
+  }
+
+  private frameAt(k: number): number {
+    return frameAt(k, this.frames.length, this.opts.reverse, this.opts.start);
+  }
+
+  private get isPanorama(): boolean {
+    return this.opts.kind === 'panorama';
   }
 
   /** Índice relativo al fotograma inicial (lo que ve el usuario). */
@@ -106,12 +121,29 @@ export class SpinPlayer {
   setGyro(on: boolean): boolean {
     if (on && !this.stopGyro) {
       this.gyroBase = null;
-      this.stopGyro = watchOrientation((s) => {
-        if (!this.gyroBase) this.gyroBase = { pos: this.pos, gamma: s.gamma };
-        // ±35° de inclinación lateral recorren una vuelta completa
-        this.pos = this.gyroBase.pos + ((s.gamma - this.gyroBase.gamma) / 70) * this.frames.length;
-        this.draw();
-      });
+      const n = this.frames.length;
+      if (this.isPanorama) {
+        // Mirar alrededor: el giro del teléfono mueve la vista en relación 1:1.
+        const tracker = new RotationTracker(0.5);
+        let warned = false;
+        this.stopGyro = watchOrientation((s) => {
+          if (s.heading === null) {
+            if (!warned) this.onGyroHint?.('Sostén el teléfono vertical para mirar alrededor.');
+            warned = true;
+            return;
+          }
+          if (!this.gyroBase) this.gyroBase = { pos: this.pos, gamma: 0 };
+          this.pos = this.gyroBase.pos + tracker.update(s.heading) / (360 / n);
+          this.draw();
+        });
+      } else {
+        this.stopGyro = watchOrientation((s) => {
+          if (!this.gyroBase) this.gyroBase = { pos: this.pos, gamma: s.gamma };
+          // ±35° de inclinación lateral recorren una vuelta completa
+          this.pos = this.gyroBase.pos + ((s.gamma - this.gyroBase.gamma) / 70) * n;
+          this.draw();
+        });
+      }
       this.setAutoplay(false);
     } else if (!on && this.stopGyro) {
       this.stopGyro();
@@ -157,7 +189,20 @@ export class SpinPlayer {
     const r = this.fitRect(W, H);
     ctx.setTransform(dpr * this.scale, 0, 0, dpr * this.scale, dpr * this.tx, dpr * this.ty);
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, r.x, r.y, r.w, r.h);
+    if (this.isPanorama) {
+      // Fundido entre las dos fotos vecinas para que el giro se vea fluido.
+      const { a, b, t } = blendAt(this.pos);
+      const imgA = this.bitmaps[this.frameAt(a)];
+      const imgB = this.bitmaps[this.frameAt(b)];
+      if (imgA && imgB) {
+        ctx.drawImage(imgA, r.x, r.y, r.w, r.h);
+        if (t > 0.01) {
+          ctx.globalAlpha = t;
+          ctx.drawImage(imgB, r.x, r.y, r.w, r.h);
+          ctx.globalAlpha = 1;
+        }
+      } else ctx.drawImage(img, r.x, r.y, r.w, r.h);
+    } else ctx.drawImage(img, r.x, r.y, r.w, r.h);
     this.onFrame?.(this.displayIndex);
     if (this.scale > 1.3) this.loadHiRes(idx);
   }
@@ -186,7 +231,7 @@ export class SpinPlayer {
       this.lastTime = t;
       let active = false;
       if (this.autoplay) {
-        this.pos += (dt * this.frames.length) / TURN_MS;
+        this.pos += (dt * this.frames.length) / TURN_MS[this.opts.kind];
         active = true;
       } else if (Math.abs(this.velocity) > 0.0005 && !this.drag) {
         this.pos += this.velocity * dt;
@@ -202,10 +247,14 @@ export class SpinPlayer {
   // ---------- Interacción ----------
 
   private pxPerFrame(): number {
-    return Math.max(3, (this.canvas.clientWidth * 1.2) / this.frames.length);
+    const W = this.canvas.clientWidth;
+    // Paisaje: el ancho de la pantalla equivale al campo de visión, como si se moviera la vista.
+    if (this.isPanorama) return (W * (360 / this.frames.length)) / PANORAMA_FOV_DEG;
+    return Math.max(3, (W * 1.2) / this.frames.length);
   }
 
   private onDown = (e: PointerEvent): void => {
+    this.interacted = true;
     this.canvas.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
     this.setAutoplay(false);

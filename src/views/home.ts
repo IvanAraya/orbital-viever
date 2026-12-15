@@ -37,7 +37,7 @@ export const homeView: View = async ({ root, signal }) => {
     h('main', { class: 'home' },
       h('section', { class: 'hero' },
         h('h1', {}, 'Vistas 360° de tus productos'),
-        h('p', {}, 'Rodea el objeto con el teléfono: la app toma una foto en cada ángulo usando el giroscopio.'),
+        h('p', {}, 'Rodea un objeto, o gira sobre ti mismo para un paisaje: la app toma una foto en cada ángulo usando el giroscopio.'),
         h('button', { class: 'btn btn-primary btn-lg', onClick: () => navigate('capturar') }, icon('camera'), 'Nueva vista 360'),
       ),
       h('h2', { class: 'section-title' }, 'Tu galería'),
@@ -74,7 +74,7 @@ export const homeView: View = async ({ root, signal }) => {
     gallery.append(
       h('a', { class: 'card', href: `#/ver/${s.id}` },
         h('img', { src: url, alt: '', loading: 'lazy' }),
-        h('span', { class: 'badge' }, '360°'),
+        h('span', { class: 'badge' }, s.kind === 'panorama' ? 'Paisaje 360°' : '360°'),
         h('div', { class: 'card-body' },
           h('strong', {}, s.name),
           h('small', {}, `${formatDate(s.createdAt)} · ${s.frameCount} fotos`),

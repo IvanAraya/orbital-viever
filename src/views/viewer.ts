@@ -18,15 +18,21 @@ export const viewerView: View = async ({ root, arg, signal }) => {
   const frames = await getFrames(meta);
   if (signal.aborted) return;
 
+  const dims = frameDims(meta);
+  const panorama = dims.kind === 'panorama';
   const title = h('button', { class: 'title-btn', onClick: () => void rename(), 'aria-label': 'Renombrar' }, meta.name);
-  const canvas = h('canvas', { class: 'player', 'aria-label': `Vista 360 de ${meta.name}. Arrastra para girar.` });
+  const canvas = h('canvas', {
+    class: 'player',
+    'aria-label': `Vista 360 de ${meta.name}. ${panorama ? 'Arrastra para mirar alrededor.' : 'Arrastra para girar.'}`,
+  });
   const progress = h('div', { class: 'player-loading' }, 'Cargando…');
   const counter = h('span', { class: 'frame-counter' });
-  const stage = h('div', { class: 'player-stage' }, canvas, progress, h('div', { class: 'drag-hint' }, '⟷ Arrastra para girar'));
+  const stage = h('div', { class: 'player-stage' }, canvas, progress, h('div', { class: 'drag-hint' },
+    panorama ? '⟷ Arrastra para mirar alrededor' : '⟷ Arrastra para girar'));
   const playBtn = h('button', { class: 'btn btn-icon', onClick: () => player.setAutoplay(!player.isAutoplay), 'aria-label': 'Reproducir' });
   const gyroBtn = h('button', {
     class: 'btn btn-icon',
-    'aria-label': 'Girar inclinando el teléfono',
+    'aria-label': panorama ? 'Mirar alrededor moviendo el teléfono' : 'Girar inclinando el teléfono',
     onClick: () => gyroBtn.classList.toggle('active', player.setGyro(!player.isGyro)),
   }, icon('gyro'));
   const shareBtn = h('button', { class: 'btn btn-primary', onClick: () => void share() }, icon('share'), 'Compartir');
@@ -47,19 +53,20 @@ export const viewerView: View = async ({ root, arg, signal }) => {
       ),
       shareBtn,
       h('p', { class: 'hint' },
-        'Se comparte una imagen con todas las fotos. Quien la reciba puede abrirla con Spin360 y girar el producto. ',
+        `Se comparte una imagen con todas las fotos. Quien la reciba puede abrirla con Spin360 y ${panorama ? 'mirar alrededor' : 'girar el producto'}. `,
         'Para conservar la calidad máxima, envíala en WhatsApp como documento o en HD.'),
     ),
   );
 
-  const dims = frameDims(meta);
   stage.style.setProperty('--ar', `${dims.width} / ${dims.height}`);
   const player = new SpinPlayer(canvas, frames, {
     reverse: meta.reverse,
     start: meta.start,
     frameWidth: dims.width,
     frameHeight: dims.height,
+    kind: dims.kind,
   });
+  player.onGyroHint = (message) => toast(message);
   player.onFrame = (i) => (counter.textContent = `${i + 1} / ${frames.length}`);
   player.onAutoplayChange = (on) => {
     playBtn.replaceChildren(icon(on ? 'pause' : 'play'));
@@ -170,6 +177,7 @@ export const viewerView: View = async ({ root, arg, signal }) => {
   await player.load((n, total) => (progress.textContent = `Cargando ${Math.round((n / total) * 100)} %`));
   if (signal.aborted) return;
   progress.remove();
-  player.setAutoplay(true);
+  // Si el usuario ya empezó a girar la vista mientras cargaba, no se le quita el control.
+  if (!player.interacted && !player.isGyro) player.setAutoplay(true);
   if (!sheet) prepareSheet();
 };
