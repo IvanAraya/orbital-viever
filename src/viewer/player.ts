@@ -1,6 +1,6 @@
 import { RotationTracker, watchOrientation } from '../capture/orientation';
 import type { SpinKind } from '../share/format';
-import { blendAt, frameAt } from './frames';
+import { frameAt } from './frames';
 
 /** Ancho máximo de los fotogramas decodificados para reproducir. */
 const PLAYBACK_WIDTH = 720;
@@ -189,20 +189,7 @@ export class SpinPlayer {
     const r = this.fitRect(W, H);
     ctx.setTransform(dpr * this.scale, 0, 0, dpr * this.scale, dpr * this.tx, dpr * this.ty);
     ctx.imageSmoothingQuality = 'high';
-    if (this.isPanorama) {
-      // Fundido entre las dos fotos vecinas para que el giro se vea fluido.
-      const { a, b, t } = blendAt(this.pos);
-      const imgA = this.bitmaps[this.frameAt(a)];
-      const imgB = this.bitmaps[this.frameAt(b)];
-      if (imgA && imgB) {
-        ctx.drawImage(imgA, r.x, r.y, r.w, r.h);
-        if (t > 0.01) {
-          ctx.globalAlpha = t;
-          ctx.drawImage(imgB, r.x, r.y, r.w, r.h);
-          ctx.globalAlpha = 1;
-        }
-      } else ctx.drawImage(img, r.x, r.y, r.w, r.h);
-    } else ctx.drawImage(img, r.x, r.y, r.w, r.h);
+    ctx.drawImage(img, r.x, r.y, r.w, r.h);
     this.onFrame?.(this.displayIndex);
     if (this.scale > 1.3) this.loadHiRes(idx);
   }
