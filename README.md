@@ -7,7 +7,7 @@ Está pensada para **Google Chrome** (Android y escritorio), el navegador con la
 ## Funciones
 
 - **Captura orbital**: rodea el objeto con el teléfono. La app calcula hacia dónde apunta la cámara con el giroscopio y toma una foto cada 360/N grados (24, 36, 48 o 72 fotos). Incluye una guía circular de progreso, avisos si giras demasiado rápido, retrocedes o cambias de altura, y una superposición del primer fotograma para cerrar bien la vuelta.
-- **Plataforma giratoria**: el teléfono queda fijo y las fotos se toman por intervalo de tiempo.
+- **Plataforma giratoria**: el teléfono queda fijo e indicas cuánto tarda la plataforma en dar una vuelta (puedes cronometrarla con la app). Las fotos se reparten de forma pareja en ese tiempo, así que la vista cierra exactamente en una vuelta.
 - **Visor 360**: se arrastra con inercia, tiene reproducción automática, giro inclinando el teléfono, zoom con dos dedos, rueda del mouse o doble toque, y pantalla completa.
 - **Galería local** en IndexedDB: renombrar, invertir el sentido de giro, elegir la foto inicial y eliminar.
 - **Compartir por WhatsApp** con el menú nativo de compartir.
