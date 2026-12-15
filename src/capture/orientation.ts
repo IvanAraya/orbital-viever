@@ -89,3 +89,33 @@ export function watchOrientation(cb: (s: OrientationSample) => void): () => void
   window.addEventListener('deviceorientation', handler);
   return () => window.removeEventListener('deviceorientation', handler);
 }
+
+/**
+ * Inclinación del teléfono alrededor del eje de la cámara (radianes), a partir
+ * de la gravedad (convención de Android: con el teléfono vertical, y ≈ +9,8).
+ *
+ * Es el ángulo con que hay que girar la foto (en el sentido del canvas,
+ * positivo = horario) para enderezarla: si el teléfono se inclina en sentido
+ * horario, la escena aparece girada en sentido antihorario y se corrige
+ * girándola en sentido horario. Devuelve null si el teléfono está casi
+ * horizontal, porque entonces la gravedad no indica la inclinación.
+ */
+export function rollFromGravity(gx: number, gy: number): number | null {
+  if (Math.hypot(gx, gy) < 4) return null;
+  return Math.atan2(-gx, gy);
+}
+
+/** Escucha la gravedad y entrega la inclinación suavizada. Devuelve la función para dejar de escuchar. */
+export function watchRoll(cb: (roll: number) => void, smoothing = 0.3): () => void {
+  let value: number | null = null;
+  const handler = (e: DeviceMotionEvent) => {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x === null || g.y === null) return;
+    const r = rollFromGravity(g.x, g.y);
+    if (r === null) return;
+    value = value === null ? r : value + smoothing * (r - value);
+    cb(value);
+  };
+  window.addEventListener('devicemotion', handler);
+  return () => window.removeEventListener('devicemotion', handler);
+}
