@@ -51,13 +51,29 @@ async function offerInstall(): Promise<void> {
   else localStorage.setItem(DISMISSED_KEY, String(Date.now()));
 }
 
+/**
+ * Ofrece instalar, salvo en la pantalla «Abrir vista 360»: ahí el aviso
+ * taparía el botón para elegir la imagen. En ese caso se espera a que el
+ * usuario pase a otra pantalla (normalmente, el visor).
+ */
+function offerWhenIdle(): void {
+  const onOpenScreen = () => location.hash.startsWith('#/abrir');
+  if (!onOpenScreen()) return void offerInstall();
+  const onChange = () => {
+    if (onOpenScreen()) return;
+    window.removeEventListener('hashchange', onChange);
+    setTimeout(() => { if (deferred) void offerInstall(); }, 1500);
+  };
+  window.addEventListener('hashchange', onChange);
+}
+
 export function initInstall(): void {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     deferred = e;
     emit();
     // Se ofrece al abrir la app por primera vez (y no se insiste si se rechazó).
-    if (!localStorage.getItem(DISMISSED_KEY) && !isStandalone()) void offerInstall();
+    if (!localStorage.getItem(DISMISSED_KEY) && !isStandalone()) offerWhenIdle();
   });
 
   window.addEventListener('appinstalled', () => {
