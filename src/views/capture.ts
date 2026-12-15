@@ -4,16 +4,25 @@ import { MAX_TURN_S, MIN_TURN_S, formatSeconds, shotTimes, validateTurn } from '
 import { navigate, type View } from '../router';
 import { canvasToBlob, makeThumb } from '../share/sheet';
 import { newId, saveSpin } from '../storage/db';
+import type { SpinKind } from '../share/format';
 import { dialog, formatDate, h, icon, toast } from '../ui/dom';
 
 // Fotogramas verticales de teléfono (9:16), livianos para ver y compartir.
 const FRAME_W = 540;
 const FRAME_H = 960;
-type Mode = 'orbit' | 'turntable';
+type Mode = 'orbit' | 'turntable' | 'panorama';
+const MODES: { mode: Mode; label: string }[] = [
+  { mode: 'orbit', label: 'Objeto' },
+  { mode: 'turntable', label: 'Plataforma' },
+  { mode: 'panorama', label: 'Paisaje' },
+];
+/** Modos que usan el giroscopio para decidir cuándo tomar cada foto. */
+const usesGyro = (m: Mode) => m === 'orbit' || m === 'panorama';
 const SVG = 'http://www.w3.org/2000/svg';
 
 export const captureView: View = async ({ root, signal }) => {
-  let mode: Mode = (localStorage.getItem('spin360.mode') as Mode) || 'orbit';
+  const savedMode = localStorage.getItem('spin360.mode') as Mode;
+  let mode: Mode = MODES.some((m) => m.mode === savedMode) ? savedMode : 'orbit';
   let frameCount = Number(localStorage.getItem('spin360.frames')) || 36;
   let turnSeconds = Number(localStorage.getItem('spin360.turnSeconds')) || 20;
   let running = false;
@@ -35,13 +44,14 @@ export const captureView: View = async ({ root, signal }) => {
   ring.classList.add('ring');
   const hint = h('div', { class: 'stage-hint', role: 'status', 'aria-live': 'polite' });
   const counter = h('div', { class: 'stage-counter' });
-  const stage = h('div', { class: 'stage' }, video, ghost, h('div', { class: 'reticle' }), ring, counter, hint);
+  const reticle = h('div', { class: 'reticle' });
+  const stage = h('div', { class: 'stage' }, video, ghost, reticle, ring, counter, hint);
 
-  const modeBtns = (['orbit', 'turntable'] as Mode[]).map((m) =>
+  const modeBtns = MODES.map(({ mode: m, label }) =>
     h('button', {
       class: 'seg-btn',
       onClick: () => { mode = m; localStorage.setItem('spin360.mode', m); syncControls(); },
-    }, m === 'orbit' ? 'Rodear objeto' : 'Plataforma giratoria'),
+    }, label),
   );
   const framesSel = h('select', {
     'aria-label': 'Fotos por vuelta',
@@ -82,7 +92,9 @@ export const captureView: View = async ({ root, signal }) => {
   root.append(h('div', { class: 'capture' }, stage));
 
   function syncControls(): void {
-    modeBtns.forEach((b, i) => b.classList.toggle('active', (i === 0) === (mode === 'orbit')));
+    modeBtns.forEach((b, i) => b.classList.toggle('active', MODES[i].mode === mode));
+    // En paisaje no hay un objeto que centrar.
+    reticle.hidden = mode === 'panorama';
     modeBtns.forEach((b) => (b.disabled = running));
     framesSel.disabled = turnInput.disabled = timeBtn.disabled = running;
     turnRow.hidden = mode !== 'turntable';
@@ -99,7 +111,9 @@ export const captureView: View = async ({ root, signal }) => {
     }
     help.textContent = error ?? (mode === 'orbit'
       ? 'Coloca el objeto en el centro y camina a su alrededor a velocidad constante, manteniendo la misma altura. Las fotos se toman solas.'
-      : stopwatch
+      : mode === 'panorama'
+        ? 'Quédate en el mismo lugar, sostén el teléfono vertical frente a ti y gira sobre ti mismo lentamente. Las fotos se toman solas.'
+        : stopwatch
         ? 'Toca Detener cuando la marca vuelva a pasar frente al mismo punto.'
         : 'Deja el teléfono fijo frente a la plataforma girando e indica cuánto tarda en dar una vuelta. Para medirlo, toca Cronometrar cuando una marca de la plataforma pase frente a un punto fijo y Detener cuando vuelva a pasar.');
   }
@@ -214,7 +228,7 @@ export const captureView: View = async ({ root, signal }) => {
   // ---------- Captura ----------
   async function start(): Promise<void> {
     if (!stream || video.videoWidth === 0) return toast('La cámara aún no está lista.');
-    if (mode === 'orbit' && !(await requestOrientationPermission())) {
+    if (usesGyro(mode) && !(await requestOrientationPermission())) {
       return toast(
         'Chrome bloqueó los sensores de movimiento. Actívalos en la configuración del sitio (ícono junto a la dirección) o usa el modo plataforma giratoria.',
         undefined,
@@ -229,7 +243,7 @@ export const captureView: View = async ({ root, signal }) => {
     frames = [];
     syncControls();
     wakeLock = await navigator.wakeLock?.request('screen').catch(() => null) ?? null;
-    if (mode === 'orbit') startOrbit();
+    if (usesGyro(mode)) startOrbit();
     else startTurntable();
   }
 
@@ -247,7 +261,8 @@ export const captureView: View = async ({ root, signal }) => {
     });
     flash();
     drawRing(1);
-    hint.textContent = 'Empieza a caminar alrededor del objeto.';
+    const panorama = mode === 'panorama';
+    hint.textContent = panorama ? 'Empieza a girar sobre ti mismo.' : 'Empieza a caminar alrededor del objeto.';
 
     stopSensors = watchOrientation((s) => {
       sensorSeen = true;
@@ -270,7 +285,9 @@ export const captureView: View = async ({ root, signal }) => {
           hint.textContent = 'Sigue girando en el mismo sentido.';
           lastWarn = now;
         } else if (e.type === 'done') {
-          void finish(planner.direction > 0);
+          // Objeto: la vista gira al revés que la cámara. Paisaje: la vista sigue a la cámara.
+          if (panorama) void finish(planner.direction < 0, 'panorama');
+          else void finish(planner.direction > 0, 'object');
           return;
         }
       }
@@ -310,7 +327,7 @@ export const captureView: View = async ({ root, signal }) => {
       const shoot = () => {
         frames.push(grab());
         flash();
-        if (frames.length >= frameCount) void finish(false);
+        if (frames.length >= frameCount) void finish(false, 'object');
       };
       shotTimers = times.map((t) => window.setTimeout(shoot, Math.max(0, t0 + t - performance.now())));
       const progress = () => {
@@ -357,7 +374,7 @@ export const captureView: View = async ({ root, signal }) => {
     drawRing(0);
   }
 
-  async function finish(reverse: boolean): Promise<void> {
+  async function finish(reverse: boolean, kind: SpinKind): Promise<void> {
     stopCapture();
     hint.textContent = 'Guardando…';
     mainBtn.disabled = true;
@@ -374,7 +391,7 @@ export const captureView: View = async ({ root, signal }) => {
           frameSize: FRAME_W,
           frameWidth: FRAME_W,
           frameHeight: FRAME_H,
-          kind: 'object',
+          kind,
           reverse,
           start: 0,
           thumb: await makeThumb(blobs[0]),

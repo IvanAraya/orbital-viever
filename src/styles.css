@@ -136,7 +136,7 @@ select, .input {
   background: var(--surface-2); color: var(--text); font: inherit;
 }
 .input { width: 100%; }
-.seg { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; border-radius: 999px; background: var(--surface-2); }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); padding: 4px; border-radius: 999px; background: var(--surface-2); }
 .seg-btn { min-height: 40px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
 .seg-btn.active { background: var(--accent); color: #fff; }
 
