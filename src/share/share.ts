@@ -1,4 +1,4 @@
-import type { SpinMeta } from '../storage/db';
+import { frameDims, type SpinMeta } from '../storage/db';
 import { buildSheet } from './sheet';
 
 /** Fotogramas en orden de reproducción (empezando por el fotograma inicial). */
@@ -7,8 +7,11 @@ export function orderedFrames(meta: SpinMeta, frames: Blob[]): Blob[] {
 }
 
 export function exportSheet(meta: SpinMeta, frames: Blob[]): Promise<Blob> {
+  const { width, height, kind } = frameDims(meta);
   return buildSheet(orderedFrames(meta, frames), {
-    frameSize: meta.frameSize,
+    frameWidth: width,
+    frameHeight: height,
+    kind,
     reverse: meta.reverse,
     name: meta.name,
     createdAt: meta.createdAt,

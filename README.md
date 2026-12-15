@@ -22,15 +22,16 @@ Está pensada para **Google Chrome** (Android y escritorio), el navegador con la
 Sin servidor no se puede enviar un enlace a la vista, así que se comparte **una sola imagen JPEG** con todos los fotogramas en cuadrícula:
 
 ```
-┌──────────────────────────────┐
-│ ■□■■□□■ … (48 bloques)       │  franja de cabecera: identificador, versión, columnas,
-├────┬────┬────┬────┬────┬────┤  filas, fotogramas, sentido de giro y CRC-8
-│ 0  │ 1  │ 2  │ 3  │ 4  │ 5  │
-├────┼────┼────┼────┼────┼────┤  fotogramas cuadrados (máx. 4096 px de ancho)
-│ 6  │ 7  │ …  │    │    │    │
-└────┴────┴────┴────┴────┴────┘
+┌───────────────────────────────┐
+│ ■□■■□□■ … (48 bloques)        │  franja de cabecera: identificador, versión, tipo (objeto
+├───┬───┬───┬───┬───┬───┬───┬───┤  o paisaje), proporción, columnas, filas, fotogramas,
+│ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │  sentido de giro y CRC-8
+├───┼───┼───┼───┼───┼───┼───┼───┤
+│ 8 │ … │   │   │   │   │   │   │  fotogramas verticales 9:16 de 540×960 (máx. 4096 px de lado)
+└───┴───┴───┴───┴───┴───┴───┴───┘
 ```
 
+- La versión 2 del formato usa fotos verticales 9:16; la versión 1 (fotos cuadradas) se sigue leyendo.
 - Los bloques de la cabecera son grandes y se leen con un umbral adaptativo, así que **resisten la recompresión y el reescalado de WhatsApp** al enviarla como foto. La cuadrícula se ubica por proporciones.
 - Si la imagen llega intacta (enviada como **documento**), también se leen el nombre y la fecha desde un segmento COM del JPEG, y se conserva la resolución completa.
 - En el chat se ve una vista previa con la cuadrícula, así que se entiende qué es.

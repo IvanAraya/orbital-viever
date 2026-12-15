@@ -8,6 +8,7 @@ import {
   insertJpegComment,
   readJpegComment,
   type SheetHeader,
+  type SpinKind,
 } from './format';
 
 export interface DecodedSheet {
@@ -15,7 +16,8 @@ export interface DecodedSheet {
   name: string | null;
   createdAt: number | null;
   frames: Blob[];
-  frameSize: number;
+  frameWidth: number;
+  frameHeight: number;
   /** true si se leyeron los metadatos completos (imagen sin recomprimir). */
   intact: boolean;
 }
@@ -44,9 +46,16 @@ export function canvasToBlob(c: HTMLCanvasElement, type = 'image/jpeg', quality 
 /** Compone la imagen para compartir a partir de los fotogramas (ya ordenados). */
 export async function buildSheet(
   frames: Blob[],
-  opts: { frameSize: number; reverse: boolean; name: string; createdAt: number },
+  opts: {
+    frameWidth: number;
+    frameHeight: number;
+    reverse: boolean;
+    kind: SpinKind;
+    name: string;
+    createdAt: number;
+  },
 ): Promise<Blob> {
-  const L = computeLayout(frames.length, opts.frameSize, opts.reverse);
+  const L = computeLayout(frames.length, opts.frameWidth, opts.frameHeight, { reverse: opts.reverse, kind: opts.kind });
   const [c, ctx] = canvas(L.width, L.height);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, L.width, L.height);
@@ -61,12 +70,12 @@ export async function buildSheet(
 
   // Fotogramas
   for (let i = 0; i < frames.length; i++) {
-    const bmp = await createImageBitmap(frames[i], { resizeWidth: L.cell, resizeHeight: L.cell, resizeQuality: 'high' });
-    ctx.drawImage(bmp, (i % L.cols) * L.cell, L.band + Math.floor(i / L.cols) * L.cell, L.cell, L.cell);
+    const bmp = await createImageBitmap(frames[i], { resizeWidth: L.cellW, resizeHeight: L.cellH, resizeQuality: 'high' });
+    ctx.drawImage(bmp, (i % L.cols) * L.cellW, L.band + Math.floor(i / L.cols) * L.cellH, L.cellW, L.cellH);
     bmp.close();
   }
 
-  const jpeg = new Uint8Array(await (await canvasToBlob(c, 'image/jpeg', 0.9)).arrayBuffer());
+  const jpeg = new Uint8Array(await (await canvasToBlob(c, 'image/jpeg', 0.85)).arrayBuffer());
   const meta = JSON.stringify({ app: 'spin360', v: 1, name: opts.name, createdAt: opts.createdAt });
   const withMeta = insertJpegComment(jpeg, meta);
   return new Blob([withMeta.buffer as ArrayBuffer], { type: 'image/jpeg' });
@@ -110,17 +119,18 @@ export async function readSheet(file: Blob): Promise<DecodedSheet> {
     const header = decodeHeader(bitsFromLuma(luma));
     if (!header) throw new NotASpinError();
 
-    const { cell, top } = gridGeometry(W, H, header);
+    const { cellW, cellH, top } = gridGeometry(W, H, header);
     if (top < bandH * 0.5) throw new NotASpinError();
-    const size = Math.max(16, Math.round(cell));
-    const inset = cell > 64 ? 1 : 0; // evita el borde contaminado por la compresión
-    const [fc, fctx] = canvas(size, size);
+    const outW = Math.max(16, Math.round(cellW));
+    const outH = Math.max(16, Math.round(cellH));
+    const inset = cellW > 64 ? 1 : 0; // evita el borde contaminado por la compresión
+    const [fc, fctx] = canvas(outW, outH);
     const frames: Blob[] = [];
     for (let i = 0; i < header.frames; i++) {
-      const sx = (i % header.cols) * cell + inset;
-      const sy = top + Math.floor(i / header.cols) * cell + inset;
-      fctx.drawImage(bmp, sx, sy, cell - inset * 2, cell - inset * 2, 0, 0, size, size);
-      frames.push(await canvasToBlob(fc, 'image/jpeg', 0.9));
+      const sx = (i % header.cols) * cellW + inset;
+      const sy = top + Math.floor(i / header.cols) * cellH + inset;
+      fctx.drawImage(bmp, sx, sy, cellW - inset * 2, cellH - inset * 2, 0, 0, outW, outH);
+      frames.push(await canvasToBlob(fc, 'image/jpeg', 0.88));
     }
 
     const meta = readJpegComment(new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer()));
@@ -129,7 +139,8 @@ export async function readSheet(file: Blob): Promise<DecodedSheet> {
       name: meta?.name ?? null,
       createdAt: meta?.createdAt ?? null,
       frames,
-      frameSize: size,
+      frameWidth: outW,
+      frameHeight: outH,
       intact: meta !== null,
     };
   } finally {
@@ -137,10 +148,13 @@ export async function readSheet(file: Blob): Promise<DecodedSheet> {
   }
 }
 
-/** Miniatura cuadrada JPEG a partir de un fotograma. */
-export async function makeThumb(frame: Blob, size = 256): Promise<Blob> {
-  const bmp = await createImageBitmap(frame, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
-  const [c, ctx] = canvas(size, size);
+/** Miniatura JPEG de 270 px de ancho que conserva la proporción del fotograma. */
+export async function makeThumb(frame: Blob, width = 270): Promise<Blob> {
+  const src = await createImageBitmap(frame);
+  const height = Math.round((width * src.height) / src.width);
+  src.close();
+  const bmp = await createImageBitmap(frame, { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' });
+  const [c, ctx] = canvas(width, height);
   ctx.drawImage(bmp, 0, 0);
   bmp.close();
   return canvasToBlob(c, 'image/jpeg', 0.8);

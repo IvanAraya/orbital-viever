@@ -3,13 +3,13 @@
  *
  * Una vista 360 se comparte como una sola imagen JPEG:
  *
- *   ┌──────────────────────────────┐
- *   │ ■□■■□□■ … (48 bloques)       │  ← franja de cabecera: 48 bits en bloques blanco/negro
- *   ├────┬────┬────┬────┬────┬────┤
- *   │ 0  │ 1  │ 2  │ 3  │ 4  │ 5  │
- *   ├────┼────┼────┼────┼────┼────┤  ← fotogramas cuadrados en cuadrícula (cols × rows)
- *   │ 6  │ 7  │ …  │    │    │    │
- *   └────┴────┴────┴────┴────┴────┘
+ *   ┌───────────────────────────────┐
+ *   │ ■□■■□□■ … (48 bloques)        │  ← franja de cabecera: 48 bits en bloques blanco/negro
+ *   ├───┬───┬───┬───┬───┬───┬───┬───┤
+ *   │ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │  ← fotogramas en cuadrícula (cols × rows),
+ *   ├───┼───┼───┼───┼───┼───┼───┼───┤    verticales 9:16 (v2) o cuadrados (v1)
+ *   │ 8 │ … │   │   │   │   │   │   │
+ *   └───┴───┴───┴───┴───┴───┴───┴───┘
  *
  * La franja usa bloques grandes, así que resiste la recompresión y el
  * reescalado que aplica WhatsApp al enviar la imagen como foto. La posición
@@ -20,31 +20,68 @@
 
 export const HEADER_BITS = 48;
 export const MAGIC = 0xb5;
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 export const MAX_SHEET = 4096;
+
+export type SpinKind = 'object' | 'panorama';
+export type Aspect = 'square' | 'portrait';
+
+/** Alto/ancho de cada proporción admitida, y su código en la cabecera. */
+export const ASPECTS: Record<Aspect, { ratio: number; code: number; unit: number }> = {
+  square: { ratio: 1, code: 0, unit: 1 },
+  portrait: { ratio: 16 / 9, code: 1, unit: 9 },
+};
+
+export function aspectOf(width: number, height: number): Aspect {
+  if (width === height) return 'square';
+  if (Math.abs(height / width - 16 / 9) < 0.02) return 'portrait';
+  throw new Error('Proporción de fotograma no admitida');
+}
 
 export interface SheetHeader {
   cols: number;
   rows: number;
   frames: number;
   reverse: boolean;
+  kind: SpinKind;
+  aspect: Aspect;
 }
 
 export interface SheetLayout extends SheetHeader {
-  cell: number;
+  cellW: number;
+  cellH: number;
   width: number;
   band: number;
   height: number;
 }
 
-export function computeLayout(frames: number, frameSize: number, reverse = false, maxSheet = MAX_SHEET): SheetLayout {
+export function computeLayout(
+  frames: number,
+  frameW: number,
+  frameH: number,
+  opts: { reverse?: boolean; kind?: SpinKind } = {},
+  maxSheet = MAX_SHEET,
+): SheetLayout {
   if (frames < 2 || frames > 256) throw new Error('Número de fotogramas no válido');
-  const cols = Math.ceil(Math.sqrt(frames));
+  const aspect = aspectOf(frameW, frameH);
+  const { ratio, unit } = ASPECTS[aspect];
+  // Columnas elegidas para que la imagen completa quede casi cuadrada.
+  const cols = Math.min(frames, Math.ceil(Math.sqrt(frames * ratio)));
   const rows = Math.ceil(frames / cols);
-  const cell = Math.max(16, Math.min(frameSize, Math.floor(maxSheet / cols)));
-  const width = cols * cell;
+  const maxBand = Math.ceil(maxSheet / HEADER_BITS);
+  let cellW = Math.min(frameW, Math.floor(maxSheet / cols), Math.floor((maxSheet - maxBand) / (rows * ratio)));
+  cellW = Math.max(unit * 2, Math.floor(cellW / unit) * unit); // alto entero exacto
+  const cellH = Math.round(cellW * ratio);
+  const width = cols * cellW;
   const band = bandHeight(width);
-  return { cols, rows, frames, reverse, cell, width, band, height: band + rows * cell };
+  return {
+    cols, rows, frames,
+    reverse: !!opts.reverse,
+    kind: opts.kind ?? 'object',
+    aspect,
+    cellW, cellH, width, band,
+    height: band + rows * cellH,
+  };
 }
 
 export function bandHeight(width: number): number {
@@ -53,9 +90,10 @@ export function bandHeight(width: number): number {
 
 /** Posición de la cuadrícula en una imagen de tamaño arbitrario (posiblemente reescalada). */
 export function gridGeometry(width: number, height: number, h: SheetHeader) {
-  const cell = width / h.cols;
-  const top = height - h.rows * cell;
-  return { cell, top };
+  const cellW = width / h.cols;
+  const cellH = cellW * ASPECTS[h.aspect].ratio;
+  const top = height - h.rows * cellH;
+  return { cellW, cellH, top };
 }
 
 export function crc8(bytes: ArrayLike<number>): number {
@@ -83,12 +121,17 @@ function bitsToBytes(bits: boolean[]): number[] {
   return out;
 }
 
-/** 6 bytes = 48 bits: [magic][versión<<4 | flags][cols-1][rows-1][frames-1][crc8]. */
+/**
+ * 6 bytes = 48 bits: [magic][versión<<4 | flags][cols-1][rows-1][frames-1][crc8].
+ * flags (v2): bit 0 = invertir sentido, bit 1 = paisaje, bits 2–3 = proporción.
+ * La versión 1 solo usaba el bit 0 (fotogramas cuadrados, objeto).
+ */
 export function encodeHeader(h: SheetHeader): boolean[] {
   if (h.cols < 1 || h.cols > 256 || h.rows < 1 || h.rows > 256 || h.frames < 1 || h.frames > 256) {
     throw new Error('Cabecera fuera de rango');
   }
-  const body = [MAGIC, (FORMAT_VERSION << 4) | (h.reverse ? 1 : 0), h.cols - 1, h.rows - 1, h.frames - 1];
+  const flags = (h.reverse ? 1 : 0) | (h.kind === 'panorama' ? 2 : 0) | (ASPECTS[h.aspect].code << 2);
+  const body = [MAGIC, (FORMAT_VERSION << 4) | flags, h.cols - 1, h.rows - 1, h.frames - 1];
   return bytesToBits([...body, crc8(body)]);
 }
 
@@ -97,9 +140,17 @@ export function decodeHeader(bits: boolean[]): SheetHeader | null {
   const bytes = bitsToBytes(bits);
   if (bytes[0] !== MAGIC) return null;
   if (crc8(bytes.slice(0, 5)) !== bytes[5]) return null;
-  if (bytes[1] >> 4 !== FORMAT_VERSION) return null;
+  const version = bytes[1] >> 4;
+  const flags = bytes[1] & 0x0f;
+  if (version !== 1 && version !== 2) return null;
+  if (version === 1 && flags > 1) return null;
+  const aspectCode = flags >> 2;
+  const aspect = (Object.keys(ASPECTS) as Aspect[]).find((a) => ASPECTS[a].code === aspectCode);
+  if (!aspect) return null;
   const h: SheetHeader = {
-    reverse: (bytes[1] & 1) === 1,
+    reverse: (flags & 1) === 1,
+    kind: flags & 2 ? 'panorama' : 'object',
+    aspect,
     cols: bytes[2] + 1,
     rows: bytes[3] + 1,
     frames: bytes[4] + 1,

@@ -1,11 +1,16 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { SpinKind } from '../share/format';
 
 export interface SpinMeta {
   id: string;
   name: string;
   createdAt: number;
   frameCount: number;
+  /** Ancho de los fotogramas (en vistas antiguas, cuadradas, también el alto). */
   frameSize: number;
+  frameWidth?: number;
+  frameHeight?: number;
+  kind?: SpinKind;
   /** Invierte el sentido de giro al reproducir. */
   reverse: boolean;
   /** Índice del fotograma inicial. */
@@ -43,6 +48,15 @@ function db(): Promise<IDBPDatabase<Schema>> {
     },
   });
   return dbPromise;
+}
+
+/** Dimensiones y tipo de una vista, con valores por defecto para las vistas antiguas (cuadradas). */
+export function frameDims(meta: SpinMeta): { width: number; height: number; kind: SpinKind } {
+  return {
+    width: meta.frameWidth ?? meta.frameSize,
+    height: meta.frameHeight ?? meta.frameSize,
+    kind: meta.kind ?? 'object',
+  };
 }
 
 const frameKey = (id: string, i: number) => `${id}:${String(i).padStart(4, '0')}`;
