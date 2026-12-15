@@ -65,7 +65,14 @@ export function newId(): string {
   return crypto.randomUUID();
 }
 
+let persistAsked = false;
+
 export async function saveSpin(meta: SpinMeta, frames: Blob[]): Promise<void> {
+  if (!persistAsked) {
+    persistAsked = true;
+    // Pide que el navegador no borre las vistas cuando falte espacio.
+    navigator.storage?.persist?.().catch(() => {});
+  }
   const d = await db();
   const tx = d.transaction(['spins', 'frames'], 'readwrite');
   frames.forEach((f, i) => tx.objectStore('frames').put(f, frameKey(meta.id, i)));
