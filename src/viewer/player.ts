@@ -1,6 +1,7 @@
 import { watchOrientation } from '../capture/orientation';
 
-const PLAYBACK_SIZE = 720;
+/** Ancho máximo de los fotogramas decodificados para reproducir. */
+const PLAYBACK_WIDTH = 720;
 const TURN_MS = 6000;
 
 /**
@@ -32,7 +33,7 @@ export class SpinPlayer {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly frames: Blob[],
-    private readonly opts: { reverse: boolean; start: number },
+    private readonly opts: { reverse: boolean; start: number; frameWidth: number; frameHeight: number },
   ) {
     const c = canvas;
     c.style.touchAction = 'none';
@@ -53,9 +54,12 @@ export class SpinPlayer {
 
   /** Decodifica los fotogramas a tamaño de reproducción. Informa el progreso. */
   async load(onProgress?: (loaded: number, total: number) => void): Promise<void> {
-    const size = Math.min(PLAYBACK_SIZE, Math.ceil(this.canvas.clientWidth * devicePixelRatio) || PLAYBACK_SIZE);
+    const { frameWidth: fw, frameHeight: fh } = this.opts;
+    const fit = this.fitRect(this.canvas.clientWidth, this.canvas.clientHeight);
+    const w = Math.min(fw, PLAYBACK_WIDTH, Math.ceil(fit.w * devicePixelRatio) || PLAYBACK_WIDTH);
+    const h = Math.round((w * fh) / fw);
     for (let i = 0; i < this.frames.length; i++) {
-      this.bitmaps.push(await createImageBitmap(this.frames[i], { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' }));
+      this.bitmaps.push(await createImageBitmap(this.frames[i], { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' }));
       if (i === 0) this.draw();
       onProgress?.(i + 1, this.frames.length);
     }
@@ -72,6 +76,15 @@ export class SpinPlayer {
   get displayIndex(): number {
     const n = this.frames.length;
     return (((this.index - this.opts.start) % n) + n) % n;
+  }
+
+  /** Rectángulo donde cabe el fotograma completo dentro de W×H (con franjas si sobra espacio). */
+  private fitRect(W: number, H: number): { x: number; y: number; w: number; h: number } {
+    const { frameWidth: fw, frameHeight: fh } = this.opts;
+    const s = Math.min(W / fw, H / fh);
+    const w = fw * s;
+    const h = fh * s;
+    return { x: (W - w) / 2, y: (H - h) / 2, w, h };
   }
 
   setOptions(o: Partial<{ reverse: boolean; start: number }>): void {
@@ -141,15 +154,17 @@ export class SpinPlayer {
     const idx = this.index;
     const img = this.hiRes?.index === idx ? this.hiRes.bmp : this.bitmaps[idx];
     if (!img) return;
-    const side = Math.min(W, H);
+    const r = this.fitRect(W, H);
     ctx.setTransform(dpr * this.scale, 0, 0, dpr * this.scale, dpr * this.tx, dpr * this.ty);
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, (W - side) / 2, (H - side) / 2, side, side);
+    ctx.drawImage(img, r.x, r.y, r.w, r.h);
     this.onFrame?.(this.displayIndex);
     if (this.scale > 1.3) this.loadHiRes(idx);
   }
 
   private async loadHiRes(idx: number): Promise<void> {
+    // Solo vale la pena si el original es más grande que lo decodificado para reproducir.
+    if ((this.bitmaps[0]?.width ?? 0) >= this.opts.frameWidth) return;
     if (this.hiRes?.index === idx || this.hiResPending === idx) return;
     this.hiResPending = idx;
     const bmp = await createImageBitmap(this.frames[idx]);

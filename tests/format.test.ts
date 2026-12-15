@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   HEADER_BITS,
+  MAGIC,
   bitsFromLuma,
   computeLayout,
   crc8,
@@ -12,17 +13,33 @@ import {
 } from '../src/share/format';
 
 describe('cabecera', () => {
-  it('codifica y decodifica', () => {
+  it('codifica y decodifica todas las combinaciones', () => {
     for (const frames of [8, 24, 36, 48, 72, 256]) {
-      const L = computeLayout(frames, 1080, frames % 2 === 0);
-      const bits = encodeHeader(L);
-      expect(bits).toHaveLength(HEADER_BITS);
-      expect(decodeHeader(bits)).toEqual({ cols: L.cols, rows: L.rows, frames, reverse: L.reverse });
+      for (const [w, h] of [[540, 960], [1080, 1080]]) {
+        for (const kind of ['object', 'panorama'] as const) {
+          for (const reverse of [false, true]) {
+            const L = computeLayout(frames, w, h, { reverse, kind });
+            const bits = encodeHeader(L);
+            expect(bits).toHaveLength(HEADER_BITS);
+            expect(decodeHeader(bits)).toEqual({
+              cols: L.cols, rows: L.rows, frames, reverse, kind, aspect: w === h ? 'square' : 'portrait',
+            });
+          }
+        }
+      }
     }
   });
 
+  it('lee la cabecera de la versión 1 (cuadrada, objeto)', () => {
+    // [magic][v1 | reverse][cols-1][rows-1][frames-1][crc]
+    const body = [MAGIC, (1 << 4) | 1, 5, 5, 35];
+    const bytes = [...body, crc8(body)];
+    const bits = bytes.flatMap((b) => Array.from({ length: 8 }, (_, i) => ((b >> (7 - i)) & 1) === 1));
+    expect(decodeHeader(bits)).toEqual({ cols: 6, rows: 6, frames: 36, reverse: true, kind: 'object', aspect: 'square' });
+  });
+
   it('rechaza bits alterados', () => {
-    const bits = encodeHeader(computeLayout(36, 1080));
+    const bits = encodeHeader(computeLayout(36, 540, 960));
     for (let i = 0; i < HEADER_BITS; i++) {
       const bad = [...bits];
       bad[i] = !bad[i];
@@ -31,7 +48,7 @@ describe('cabecera', () => {
   });
 
   it('umbral adaptativo con ruido y bajo contraste', () => {
-    const bits = encodeHeader(computeLayout(36, 1080));
+    const bits = encodeHeader(computeLayout(36, 540, 960));
     const luma = bits.map((b, i) => (b ? 170 : 60) + ((i * 37) % 21) - 10);
     expect(decodeHeader(bitsFromLuma(luma))).not.toBeNull();
   });
@@ -42,18 +59,39 @@ describe('cabecera', () => {
 });
 
 describe('disposición', () => {
-  it('36 fotogramas en 6x6 dentro de 4096 px', () => {
-    const L = computeLayout(36, 1080);
-    expect([L.cols, L.rows, L.cell, L.width]).toEqual([6, 6, 682, 4092]);
-    expect(L.height).toBe(L.band + 6 * 682);
+  it('36 fotos 9:16 en 8×5, dentro de 4096 px', () => {
+    const L = computeLayout(36, 540, 960);
+    expect([L.cols, L.rows]).toEqual([8, 5]);
+    expect(L.cellH * 9).toBe(L.cellW * 16);
+    expect(L.width).toBeLessThanOrEqual(4096);
+    expect(L.height).toBeLessThanOrEqual(4096);
+    expect(L.height).toBe(L.band + 5 * L.cellH);
+  });
+
+  it('pocas fotos conservan el tamaño original', () => {
+    const L = computeLayout(12, 540, 960);
+    expect([L.cellW, L.cellH]).toEqual([540, 960]);
+  });
+
+  it('cuadradas (vistas antiguas) en 6×6, dentro de 4096 px de ancho y alto', () => {
+    const L = computeLayout(36, 1080, 1080);
+    expect([L.cols, L.rows, L.cellW, L.cellH]).toEqual([6, 6, 668, 668]);
+    expect(L.height).toBeLessThanOrEqual(4096);
+  });
+
+  it('rechaza proporciones no admitidas', () => {
+    expect(() => computeLayout(36, 800, 600)).toThrow();
   });
 
   it('la cuadrícula se recupera tras reescalar', () => {
-    const L = computeLayout(36, 1080);
-    const s = 1600 / L.height;
-    const g = gridGeometry(L.width * s, L.height * s, L);
-    expect(g.cell).toBeCloseTo(L.cell * s, 5);
-    expect(g.top).toBeCloseTo(L.band * s, 5);
+    for (const [w, h] of [[540, 960], [1080, 1080]]) {
+      const L = computeLayout(36, w, h);
+      const s = 1600 / Math.max(L.width, L.height);
+      const g = gridGeometry(L.width * s, L.height * s, L);
+      expect(g.cellW).toBeCloseTo(L.cellW * s, 5);
+      expect(g.cellH).toBeCloseTo(L.cellH * s, 5);
+      expect(g.top).toBeCloseTo(L.band * s, 5);
+    }
   });
 });
 

@@ -5,7 +5,9 @@ import { canvasToBlob, makeThumb } from '../share/sheet';
 import { newId, saveSpin } from '../storage/db';
 import { dialog, formatDate, h, icon, toast } from '../ui/dom';
 
-const MAX_FRAME = 1080;
+// Fotogramas verticales de teléfono (9:16), livianos para ver y compartir.
+const FRAME_W = 540;
+const FRAME_H = 960;
 type Mode = 'orbit' | 'turntable';
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -48,21 +50,22 @@ export const captureView: View = async ({ root, signal }) => {
   const mainBtn = h('button', { class: 'btn btn-primary btn-lg capture-btn', onClick: () => (running ? cancel() : start()) });
   const help = h('p', { class: 'muted capture-help' });
 
-  root.append(
-    h('div', { class: 'capture' },
-      h('header', { class: 'topbar' },
-        h('button', { class: 'btn btn-icon', onClick: () => navigate(''), 'aria-label': 'Volver' }, icon('back')),
-        h('div', { class: 'brand' }, 'Nueva vista 360'),
-      ),
-      stage,
-      h('div', { class: 'capture-panel' },
-        h('div', { class: 'seg', role: 'group', 'aria-label': 'Modo de captura' }, ...modeBtns),
-        h('div', { class: 'capture-opts' }, framesSel, intervalSel),
-        help,
-        mainBtn,
-      ),
+  // Pantalla completa en vertical: la barra superior y los controles van sobre el video.
+  stage.prepend(
+    h('header', { class: 'topbar capture-topbar' },
+      h('button', { class: 'btn btn-icon', onClick: () => navigate(''), 'aria-label': 'Volver' }, icon('back')),
+      h('div', { class: 'brand' }, 'Nueva vista 360'),
     ),
   );
+  stage.append(
+    h('div', { class: 'capture-panel' },
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Modo de captura' }, ...modeBtns),
+      h('div', { class: 'capture-opts' }, framesSel, intervalSel),
+      help,
+      mainBtn,
+    ),
+  );
+  root.append(h('div', { class: 'capture' }, stage));
 
   function syncControls(): void {
     modeBtns.forEach((b, i) => b.classList.toggle('active', (i === 0) === (mode === 'orbit')));
@@ -109,6 +112,10 @@ export const captureView: View = async ({ root, signal }) => {
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
       if (signal.aborted) return stopCamera();
+      // Mantener la pantalla en vertical (solo funciona en la app instalada o en pantalla completa).
+      (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })
+        .lock?.('portrait')
+        .catch(() => undefined);
       video.srcObject = stream;
       await video.play().catch(() => undefined);
     } catch (e) {
@@ -127,17 +134,23 @@ export const captureView: View = async ({ root, signal }) => {
 
   const grabCanvas = document.createElement('canvas');
 
-  /** Recorta el centro cuadrado del video (lo mismo que se ve en pantalla). */
+  /** Recorta el mayor rectángulo 9:16 centrado del video (lo mismo que se ve en pantalla). */
   function grab(): Promise<Blob> {
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    const side = Math.min(vw, vh);
-    const size = Math.min(side, MAX_FRAME);
-    grabCanvas.width = grabCanvas.height = size;
+    let sw = vw;
+    let sh = (vw * FRAME_H) / FRAME_W;
+    if (sh > vh) {
+      sh = vh;
+      sw = (vh * FRAME_W) / FRAME_H;
+    }
+    grabCanvas.width = FRAME_W;
+    grabCanvas.height = FRAME_H;
     const ctx = grabCanvas.getContext('2d')!;
-    ctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, size, size);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, FRAME_W, FRAME_H);
     // toBlob copia el contenido al llamarlo, así que el canvas puede reutilizarse.
-    return canvasToBlob(grabCanvas, 'image/jpeg', 0.9);
+    return canvasToBlob(grabCanvas, 'image/jpeg', 0.85);
   }
 
   function flash(): void {
@@ -294,7 +307,10 @@ export const captureView: View = async ({ root, signal }) => {
           name: `Vista ${formatDate(createdAt)}`,
           createdAt,
           frameCount: blobs.length,
-          frameSize: Math.min(MAX_FRAME, video.videoWidth, video.videoHeight),
+          frameSize: FRAME_W,
+          frameWidth: FRAME_W,
+          frameHeight: FRAME_H,
+          kind: 'object',
           reverse,
           start: 0,
           thumb: await makeThumb(blobs[0]),

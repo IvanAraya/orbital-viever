@@ -1,6 +1,6 @@
 import { navigate, type View } from '../router';
 import { downloadFile, exportSheet, sheetFile, shareFile } from '../share/share';
-import { deleteSpin, getFrames, getSpin, updateSpin, type SpinMeta } from '../storage/db';
+import { deleteSpin, frameDims, getFrames, getSpin, updateSpin, type SpinMeta } from '../storage/db';
 import { dialog, h, icon, toast } from '../ui/dom';
 import { SpinPlayer } from '../viewer/player';
 
@@ -52,7 +52,14 @@ export const viewerView: View = async ({ root, arg, signal }) => {
     ),
   );
 
-  const player = new SpinPlayer(canvas, frames, { reverse: meta.reverse, start: meta.start });
+  const dims = frameDims(meta);
+  stage.style.setProperty('--ar', `${dims.width} / ${dims.height}`);
+  const player = new SpinPlayer(canvas, frames, {
+    reverse: meta.reverse,
+    start: meta.start,
+    frameWidth: dims.width,
+    frameHeight: dims.height,
+  });
   player.onFrame = (i) => (counter.textContent = `${i + 1} / ${frames.length}`);
   player.onAutoplayChange = (on) => {
     playBtn.replaceChildren(icon(on ? 'pause' : 'play'));
